@@ -16,6 +16,8 @@ import {
   Eye,
   ClipboardList,
   FileBarChart2,
+  Monitor,
+  History,
 } from 'lucide-react';
 import { AppView, UserRole } from '../types';
 import { TopSyncBeam } from './SmartLoader';
@@ -40,8 +42,10 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboar
   { id: 'tracker', label: 'Class Tracker', icon: Activity },
   { id: 'timetable', label: 'Timetable', icon: CalendarDays },
   { id: 'schedules', label: 'All Schedules', icon: ClipboardList },
+  { id: 'display', label: 'Floor Display', icon: Monitor },
   { id: 'halls', label: 'Halls & Seats', icon: Building2 },
   { id: 'auto-scheduler', label: 'Auto-Schedule', icon: Wand2 },
+  { id: 'reschedules', label: 'Reschedule History', icon: History },
   { id: 'reports', label: 'Reports & Audit', icon: FileBarChart2 },
   { id: 'staff', label: 'Staff Directory', icon: Users },
 ];
@@ -51,8 +55,10 @@ const VIEW_LABELS: Record<AppView, string> = {
   tracker: 'Live Tracker / Ongoing, Completed & Hall Changes',
   timetable: 'Timetable / Slot Explorer & Schedules',
   schedules: 'Schedules / All Scheduled Classes',
+  display: 'Ground Floor Display / Live Hall Matrix',
   halls: 'Facilities / Lecture Halls & Seat Availability',
   'auto-scheduler': 'Scheduling / Automatic Conflict-Free Planner',
+  reschedules: 'Admin / Reschedule History & Conducted Tracker',
   reports: 'ChronoBCAS / Reports, PDF & Excel Exports',
   staff: 'Directory / Academic Staff Hierarchy',
 };
@@ -75,7 +81,9 @@ export function Layout({
 
   const visibleNavItems = canEdit
     ? NAV_ITEMS
-    : NAV_ITEMS.filter((item) => item.id !== 'auto-scheduler' && item.id !== 'reports');
+    : NAV_ITEMS.filter(
+        (item) => item.id !== 'auto-scheduler' && item.id !== 'reports' && item.id !== 'reschedules'
+      );
 
   const handleNav = (id: AppView) => {
     onNavigate(id);

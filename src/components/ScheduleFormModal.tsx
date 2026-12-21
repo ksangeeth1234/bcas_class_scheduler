@@ -33,6 +33,7 @@ import {
   SubjectDoc,
 } from '../types';
 import {
+  addDays,
   calculateLecturerMonthlyWorkload,
   checkScheduleConflict,
   formatDateDisplay,
@@ -47,6 +48,7 @@ import {
 import {
   createCustomClassroom,
   createCustomLecturer,
+  createRescheduledScheduleWithHistory,
   rescheduleWithHistory,
   saveScheduleWithRecurrence,
 } from '../lib/firestoreService';
@@ -117,6 +119,9 @@ export function ScheduleFormModal({
 
   // Reschedule
   const [rescheduleReason, setRescheduleReason] = useState('');
+  const [rescheduleToDate, setRescheduleToDate] = useState(() => addDays(todayISO(), 1));
+  const [rescheduleToSlotIds, setRescheduleToSlotIds] = useState<string[]>([]);
+  const [rescheduleToClassroomId, setRescheduleToClassroomId] = useState('');
 
   // Inline Add New Lecturer
   const [showAddLecturer, setShowAddLecturer] = useState(false);
@@ -147,6 +152,15 @@ export function ScheduleFormModal({
   // Day-specific slots (Weekday / Saturday / Sunday)
   const daySlots = useMemo(() => getSlotsForDate(scheduleDate), [scheduleDate]);
   const dayType = useMemo(() => getDayScheduleType(scheduleDate), [scheduleDate]);
+  const isStatusRescheduled = mode !== 'reschedule' && status === 'Rescheduled';
+  const rescheduleTargetSlots = useMemo(
+    () => getSlotsForDate(rescheduleToDate || scheduleDate),
+    [rescheduleToDate, scheduleDate]
+  );
+  const rescheduleTargetDayType = useMemo(
+    () => getDayScheduleType(rescheduleToDate || scheduleDate),
+    [rescheduleToDate, scheduleDate]
+  );
 
   const groupedLecturers = useMemo(() => getGroupedLecturers(lecturers), [lecturers]);
 
@@ -172,6 +186,7 @@ export function ScheduleFormModal({
     setHierarchyOpen(false);
     setHierarchySearch('');
     setRescheduleReason('');
+    setRescheduleToClassroomId('');
     setRepeatWeekly(false);
     setDirection('future');
     setFutureWeeks(4);
@@ -195,6 +210,7 @@ export function ScheduleFormModal({
       setEnrolledStudents(initialSchedule.enrolledStudents || 0);
       setStatus(initialSchedule.status);
       setNotes(initialSchedule.notes || '');
+      setRescheduleToDate(addDays(initialSchedule.scheduleDate || todayISO(), 1));
     } else {
       const date = prefill?.date || todayISO();
       const targetSlots = getSlotsForDate(date);
@@ -213,6 +229,7 @@ export function ScheduleFormModal({
       setEnrolledStudents(25);
       setStatus('Scheduled');
       setNotes('');
+      setRescheduleToDate(addDays(date, 1));
     }
   }, [open, mode, initialSchedule, prefill]);
 
@@ -224,6 +241,22 @@ export function ScheduleFormModal({
       return valid.length > 0 ? valid : [daySlots[0].id];
     });
   }, [daySlots, open]);
+
+  // Keep reschedule target date & slots valid when toggling Rescheduled status
+  useEffect(() => {
+    if (!open) return;
+    if (!rescheduleToDate) {
+      setRescheduleToDate(addDays(scheduleDate || todayISO(), 1));
+    }
+  }, [open, rescheduleToDate, scheduleDate]);
+
+  useEffect(() => {
+    if (!open) return;
+    setRescheduleToSlotIds((prev) => {
+      const valid = prev.filter((id) => rescheduleTargetSlots.some((s) => s.id === id));
+      return valid.length > 0 ? valid : [rescheduleTargetSlots[0].id];
+    });
+  }, [rescheduleTargetSlots, open]);
 
   const slotWindow = useMemo(() => getSlotWindow(timeSlotIds), [timeSlotIds]);
   const dayName = useMemo(() => getDayName(scheduleDate), [scheduleDate]);
@@ -327,6 +360,37 @@ export function ScheduleFormModal({
       timeSlotIds,
       lecturerId,
       coLecturerId,
+      classroomId,
+      classType,
+      enrolledStudents,
+      classrooms,
+      initialSchedule?.id,
+    ]
+  );
+
+  const rescheduleConflict = useMemo(
+    () =>
+      checkScheduleConflict({
+        schedules,
+        date: rescheduleToDate,
+        timeSlotIds: rescheduleToSlotIds,
+        lecturerId,
+        coLecturerId: coLecturerId && coLecturerId !== lecturerId ? coLecturerId : undefined,
+        classroomId:
+          classType === 'Online' && !(rescheduleToClassroomId || classroomId)
+            ? undefined
+            : rescheduleToClassroomId || classroomId || undefined,
+        enrolledStudents,
+        classrooms,
+        excludeId: initialSchedule?.id,
+      }),
+    [
+      schedules,
+      rescheduleToDate,
+      rescheduleToSlotIds,
+      lecturerId,
+      coLecturerId,
+      rescheduleToClassroomId,
       classroomId,
       classType,
       enrolledStudents,
@@ -453,6 +517,12 @@ export function ScheduleFormModal({
     }
   };
 
+  const toggleRescheduleSlot = (slotId: string) => {
+    setRescheduleToSlotIds((prev) =>
+      prev.includes(slotId) ? prev.filter((id) => id !== slotId) : [...prev, slotId]
+    );
+  };
+
   const validateBeforeSave = (): boolean => {
     setFormError('');
     if (!scheduleDate) {
@@ -470,6 +540,21 @@ export function ScheduleFormModal({
     if (classType !== 'Online' && !classroomId) {
       setFormError('A classroom / lecture hall is required for Physical and Hybrid classes.');
       return false;
+    }
+    if (isStatusRescheduled) {
+      if (!rescheduleToDate) {
+        setFormError('Please choose the new reschedule date.');
+        return false;
+      }
+      if (rescheduleToSlotIds.length === 0) {
+        setFormError('Please select at least one time slot for the new reschedule date.');
+        return false;
+      }
+      if (rescheduleConflict.hasConflict) {
+        setFormError('Resolve the conflict on the new rescheduled date before saving.');
+        return false;
+      }
+      return true;
     }
     if (conflict.hasConflict) {
       setFormError('Resolve the detected scheduling conflict before saving.');
@@ -493,7 +578,43 @@ export function ScheduleFormModal({
           notes,
           classrooms,
         });
-        await onSaved('Class rescheduled and logged to history in Firebase.');
+        await onSaved('Class rescheduled and logged to Reschedule History.');
+      } else if (isStatusRescheduled && mode === 'edit' && initialSchedule) {
+        await rescheduleWithHistory({
+          uid,
+          original: initialSchedule,
+          newDate: rescheduleToDate,
+          newTimeSlotIds: rescheduleToSlotIds,
+          newClassroomId: rescheduleToClassroomId || classroomId || initialSchedule.classroomId,
+          reason: rescheduleReason || 'Rescheduled by administrator',
+          notes,
+          classrooms,
+        });
+        await onSaved(
+          `Rescheduled to ${formatDateDisplay(rescheduleToDate)} and logged to Reschedule History.`
+        );
+      } else if (isStatusRescheduled && mode === 'add') {
+        await createRescheduledScheduleWithHistory({
+          uid,
+          originalDate: scheduleDate,
+          originalTimeSlotIds: timeSlotIds,
+          newDate: rescheduleToDate,
+          newTimeSlotIds: rescheduleToSlotIds,
+          lecturerId,
+          coLecturerId: coLecturerId && coLecturerId !== lecturerId ? coLecturerId : '',
+          subjectLabel: subjectText.trim(),
+          batchName: batchName.trim(),
+          classroomId: rescheduleToClassroomId || classroomId || '',
+          enrolledStudents: Math.max(0, enrolledStudents),
+          classType,
+          notes: notes.trim(),
+          reason: rescheduleReason || 'Rescheduled during schedule creation',
+          lecturers,
+          classrooms,
+        });
+        await onSaved(
+          `Scheduled on ${formatDateDisplay(rescheduleToDate)} and logged to Reschedule History.`
+        );
       } else {
         const payload: ScheduleFormPayload = {
           id: mode === 'edit' ? initialSchedule?.id : undefined,
@@ -545,7 +666,7 @@ export function ScheduleFormModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!validateBeforeSave()) return;
-    if ((mode === 'add' || mode === 'edit') && repeatWeekly && totalAffectedDates > 1) {
+    if ((mode === 'add' || mode === 'edit') && !isStatusRescheduled && repeatWeekly && totalAffectedDates > 1) {
       setShowConfirm(true);
       return;
     }
@@ -1092,7 +1213,13 @@ export function ScheduleFormModal({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
                   <select
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as ScheduleStatus)}
+                    onChange={(e) => {
+                      const next = e.target.value as ScheduleStatus;
+                      setStatus(next);
+                      if (next === 'Rescheduled' && (!rescheduleToDate || rescheduleToDate === scheduleDate)) {
+                        setRescheduleToDate(addDays(scheduleDate || todayISO(), 1));
+                      }
+                    }}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                   >
                     <option value="Scheduled">Scheduled</option>
@@ -1103,6 +1230,113 @@ export function ScheduleFormModal({
                 </div>
               )}
             </div>
+
+            {/* Inline Reschedule Target Date & Slot Picker when Status === 'Rescheduled' */}
+            {isStatusRescheduled && (
+              <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-4">
+                <div className="flex items-start gap-2.5">
+                  <History className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-xs font-bold text-amber-950">
+                      Reschedule To New Date &amp; Time Slot
+                    </div>
+                    <p className="text-[11px] text-amber-800 mt-0.5">
+                      Pick the new date the lecturer requested. The move will be logged to <strong>Reschedule History</strong> where you can tick it as conducted later.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1">
+                      New Rescheduled Date <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={rescheduleToDate}
+                      onChange={(e) => setRescheduleToDate(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-amber-300 rounded-lg bg-white tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1">
+                      New Lecture Hall <span className="font-normal text-slate-500">(optional — defaults to same)</span>
+                    </label>
+                    <select
+                      value={rescheduleToClassroomId}
+                      onChange={(e) => setRescheduleToClassroomId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-amber-300 rounded-lg bg-white"
+                    >
+                      <option value="">Keep same hall ({selectedRoom?.name || 'Online'})</option>
+                      {classrooms.map((c) => (
+                        <option key={c.facilityId} value={c.facilityId}>
+                          {c.name} ({c.capacity} seats)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-2">
+                    New {rescheduleTargetDayType} Time Slot(s) <span className="text-red-600">*</span>
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {rescheduleTargetSlots.map((sl) => {
+                      const checked = rescheduleToSlotIds.includes(sl.id);
+                      return (
+                        <label
+                          key={`re_${sl.id}`}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer select-none transition-colors ${
+                            checked
+                              ? 'border-amber-700 bg-amber-100 text-amber-950 font-semibold'
+                              : 'border-amber-200 bg-white text-slate-700 hover:bg-amber-50/70'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleRescheduleSlot(sl.id)}
+                            className="accent-amber-700 w-3.5 h-3.5 shrink-0"
+                          />
+                          <span className="font-mono tabular-nums truncate">{sl.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1">
+                    Reason for Reschedule
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={rescheduleReason}
+                    onChange={(e) => setRescheduleReason(e.target.value)}
+                    placeholder="e.g., Lecturer requested moving class to next Friday"
+                    className="w-full px-3 py-2 text-xs border border-amber-300 rounded-lg bg-white"
+                  />
+                </div>
+
+                {lecturerId && rescheduleToSlotIds.length > 0 && rescheduleToDate && (
+                  rescheduleConflict.hasConflict ? (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-800 space-y-1">
+                      {rescheduleConflict.messages.map((m, idx) => (
+                        <div key={idx}>{m}</div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      New date ({formatDateDisplay(rescheduleToDate)}) has no conflicts!
+                    </div>
+                  )
+                )}
+              </div>
+            )}
 
             {/* Inline Add New Lecture Hall Panel */}
             {showAddRoom && (
@@ -1200,7 +1434,7 @@ export function ScheduleFormModal({
           </div>
 
           {/* Section 4: Recurrence (Add / Edit) */}
-          {(mode === 'add' || mode === 'edit') && (
+          {(mode === 'add' || mode === 'edit') && !isStatusRescheduled && (
             <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
               <div className="text-xs font-bold text-slate-900">Schedule Duration</div>
               <div className="flex flex-wrap gap-6 text-xs">
@@ -1329,7 +1563,7 @@ export function ScheduleFormModal({
           </div>
 
           {/* Live Conflict Result */}
-          {lecturerId && timeSlotIds.length > 0 && scheduleDate && (
+          {!isStatusRescheduled && lecturerId && timeSlotIds.length > 0 && scheduleDate && (
             conflict.hasConflict ? (
               <div className="p-4 rounded-xl bg-red-50 border border-red-200 space-y-2.5">
                 <div className="flex items-start gap-2 text-xs font-semibold text-red-800">
@@ -1385,17 +1619,19 @@ export function ScheduleFormModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || conflict.hasConflict}
+              disabled={submitting || (isStatusRescheduled ? rescheduleConflict.hasConflict : conflict.hasConflict)}
               className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4b] disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
               {submitting
                 ? 'Saving...'
-                : mode === 'add'
-                  ? 'Save Schedule'
-                  : mode === 'edit'
-                    ? 'Update Schedule'
-                    : 'Confirm Reschedule'}
+                : isStatusRescheduled
+                  ? 'Confirm Reschedule'
+                  : mode === 'add'
+                    ? 'Save Schedule'
+                    : mode === 'edit'
+                      ? 'Update Schedule'
+                      : 'Confirm Reschedule'}
             </button>
           </div>
         </form>

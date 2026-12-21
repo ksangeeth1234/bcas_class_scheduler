@@ -8,10 +8,16 @@ import {
   ScheduleHistoryDoc,
 } from '../types';
 import {
+  getDayScheduleType,
+  getDepartmentTone,
+  getSlotsForDate,
+} from '../data/bcasDirectory';
+import {
   currentTimeHHMM,
   formatDateDisplay,
   formatTime12h,
   getLiveClassState,
+  timesOverlap,
   todayISO,
 } from './schedulerEngine';
 
@@ -58,6 +64,19 @@ function safeSheetText(val: unknown): string {
   const s = String(val ?? '');
   if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
   return s;
+}
+
+function hexToSoftRgb(hex: string, strength = 0.14): [number, number, number] {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return [241, 245, 249];
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return [
+    Math.round(255 - (255 - r) * strength),
+    Math.round(255 - (255 - g) * strength),
+    Math.round(255 - (255 - b) * strength),
+  ];
 }
 
 function getScopedSchedules(ctx: ReportContext): ScheduleDoc[] {
@@ -330,31 +349,221 @@ export function exportReportAsPdf(ctx: ReportContext): string {
   let startY = 50;
 
   if (ctx.reportType === 'daily') {
+    const slots = getSlotsForDate(ctx.selectedDate);
+    const dayType = getDayScheduleType(ctx.selectedDate);
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const marginX = 10;
+    const usableW = pageWidth - marginX * 2;
+    const hallColW = 38;
+    const slotColW = (usableW - hallColW) / Math.max(1, slots.length);
+
+    // Compact legend line above the grid
+    const legendY = startY + 1;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `${dayType} Schedule Grid  ·  Halls (Top → Bottom) × Time Slots (Left → Right)  ·  Cells are tinted by department`,
+      marginX,
+      legendY
+    );
+
+    const legendItems: Array<{ label: string; color: [number, number, number] }> = [
+      { label: 'Free', color: [255, 255, 255] },
+      { label: 'Completed', color: [220, 252, 231] },
+      { label: 'Cancelled', color: [254, 226, 226] },
+      { label: 'Maintenance', color: [226, 232, 240] },
+    ];
+    let lx = pageWidth - marginX;
+    for (let i = legendItems.length - 1; i >= 0; i--) {
+      const item = legendItems[i];
+      const textW = doc.getTextWidth(item.label);
+      lx -= textW;
+      doc.setTextColor(51, 65, 85);
+      doc.text(item.label, lx, legendY);
+      lx -= 4.2;
+      doc.setFillColor(item.color[0], item.color[1], item.color[2]);
+      doc.setDrawColor(148, 163, 184);
+      doc.rect(lx, legendY - 2.3, 3.2, 2.6, 'FD');
+      lx -= 4.5;
+    }
+
+    // Build rows: all physical lecture halls + Online row if any online sessions exist
+    const physicalRooms = ctx.classrooms.filter((c) => !c.isVirtual);
+    const onlineSessions = scoped.filter((s) => s.classType === 'Online' || !s.classroomId);
+
+    interface GridRowMeta {
+      isMaintenance: boolean;
+      cells: Array<{
+        text: string;
+        fill: [number, number, number];
+        textColor: [number, number, number];
+        isBold: boolean;
+      }>;
+    }
+
+    const rowMetas: GridRowMeta[] = [];
+    const bodyRows: string[][] = [];
+
+    const buildCell = (
+      matching: ScheduleDoc[],
+      isMaintenance: boolean
+    ): GridRowMeta['cells'][number] => {
+      if (isMaintenance) {
+        return {
+          text: 'Maintenance',
+          fill: [226, 232, 240],
+          textColor: [71, 85, 105],
+          isBold: false,
+        };
+      }
+      if (matching.length === 0) {
+        return {
+          text: '—',
+          fill: [255, 255, 255],
+          textColor: [148, 163, 184],
+          isBold: false,
+        };
+      }
+
+      // Prefer non-cancelled, non-rescheduled active sessions first
+      const sorted = [...matching].sort((a, b) => {
+        const aRank = a.status === 'Cancelled' || a.status === 'Rescheduled' ? 1 : 0;
+        const bRank = b.status === 'Cancelled' || b.status === 'Rescheduled' ? 1 : 0;
+        return aRank - bRank;
+      });
+      const primary = sorted[0];
+
+      const lines = sorted.map((s) => {
+        const subject = s.subjectLabel || 'Untitled';
+        const batch = s.batchName ? ` (${s.batchName})` : '';
+        const lec = s.coLecturerName ? `${s.lecturerName} / ${s.coLecturerName}` : s.lecturerName;
+        const seats =
+          s.classType === 'Online'
+            ? 'Virtual'
+            : `${s.enrolledStudents}/${s.hallCapacity} seats`;
+        const tags: string[] = [];
+        if (s.status === 'Completed') tags.push('Done');
+        else if (s.status === 'Cancelled') tags.push('CANCELLED');
+        else if (s.status === 'Rescheduled') tags.push('Moved slot');
+        if (s.roomChangeType && s.originalClassroomName) {
+          tags.push(s.roomChangeType === 'temporary' ? 'Temp room' : 'Perm room');
+        }
+        const tagLine = tags.length > 0 ? `\n[${tags.join(' · ')}]` : '';
+        return `${subject}${batch}\n${lec}\n${seats}${tagLine}`;
+      });
+
+      let fill: [number, number, number];
+      let textColor: [number, number, number] = [15, 23, 42];
+      if (primary.status === 'Cancelled') {
+        fill = [254, 226, 226];
+        textColor = [153, 27, 27];
+      } else if (primary.status === 'Completed') {
+        fill = [220, 252, 231];
+        textColor = [20, 83, 45];
+      } else {
+        const tone = getDepartmentTone(primary.department);
+        fill = hexToSoftRgb(tone.hex, 0.14);
+        textColor = [15, 23, 42];
+      }
+
+      return {
+        text: lines.join('\n---\n'),
+        fill,
+        textColor,
+        isBold: true,
+      };
+    };
+
+    for (const room of physicalRooms) {
+      const isMaint = room.status === 'Maintenance';
+      const roomLabel = `${room.name}\n${room.facilityId} · ${room.capacity} seats${isMaint ? ' (Maint.)' : ''}`;
+      const cells = slots.map((slot) => {
+        const matches = scoped.filter(
+          (s) =>
+            s.classroomId === room.facilityId &&
+            timesOverlap(s.startTime, s.endTime, slot.startTime, slot.endTime)
+        );
+        return buildCell(matches, isMaint);
+      });
+      rowMetas.push({ isMaintenance: isMaint, cells });
+      bodyRows.push([roomLabel, ...cells.map((c) => c.text)]);
+    }
+
+    if (onlineSessions.length > 0) {
+      const cells = slots.map((slot) => {
+        const matches = onlineSessions.filter((s) =>
+          timesOverlap(s.startTime, s.endTime, slot.startTime, slot.endTime)
+        );
+        return buildCell(matches, false);
+      });
+      rowMetas.push({ isMaintenance: false, cells });
+      bodyRows.push(['Online / Virtual\nRemote Classes', ...cells.map((c) => c.text)]);
+    }
+
+    const headRow = [
+      `Lecture Hall\n(${dayType} Slots)`,
+      ...slots.map(
+        (sl) => `${formatTime12h(sl.startTime)}\n– ${formatTime12h(sl.endTime)}`
+      ),
+    ];
+
+    const colStyles: Record<number, { cellWidth: number; halign?: 'left' | 'center' }> = {
+      0: { cellWidth: hallColW, halign: 'left' },
+    };
+    slots.forEach((_, idx) => {
+      colStyles[idx + 1] = { cellWidth: slotColW, halign: 'center' };
+    });
+
     autoTable(doc, {
-      startY,
-      head: [['Time', 'Module / Batch', 'Lecturer', 'Department', 'Hall', 'Seats (Used/Cap)', 'Status', 'Remarks']],
-      body:
-        scoped.length > 0
-          ? scoped.map((s) => [
-              `${formatTime12h(s.startTime)}–${formatTime12h(s.endTime)}\n(${s.totalHours}h)`,
-              `${s.subjectLabel || 'Untitled'}\n${s.batchName || s.classType}`,
-              `${s.lecturerName}${s.coLecturerName ? `\n/ ${s.coLecturerName}` : ''}`,
-              s.department,
-              s.classroomName || 'Online',
-              s.classType === 'Online'
-                ? 'Virtual'
-                : `${s.enrolledStudents} / ${s.hallCapacity} (${Math.max(0, s.hallCapacity - s.enrolledStudents)} free)`,
-              s.status,
-              s.roomChangeType && s.originalClassroomName
-                ? `Moved from ${s.originalClassroomName} (${s.roomChangeType === 'temporary' ? 'Today' : 'Perm'})`
-                : s.notes || '—',
-            ])
-          : [['—', 'No classes scheduled for this date.', '—', '—', '—', '—', '—', '—']],
-      theme: 'striped',
-      headStyles: { fillColor: [30, 58, 95], textColor: 255, fontSize: 7.5 },
-      bodyStyles: { fontSize: 7.2, cellPadding: 2.2, textColor: [30, 41, 59] },
-      alternateRowStyles: { fillColor: [248, 250, 252] },
-      margin: { left: 14, right: 14, bottom: 16 },
+      startY: legendY + 3,
+      head: [headRow],
+      body: bodyRows,
+      theme: 'grid',
+      columnStyles: colStyles,
+      headStyles: {
+        fillColor: [17, 34, 56],
+        textColor: 255,
+        fontSize: slots.length >= 9 ? 5.8 : 6.4,
+        fontStyle: 'bold',
+        halign: 'center',
+        valign: 'middle',
+        cellPadding: 1.8,
+        lineColor: [30, 58, 95],
+        lineWidth: 0.2,
+      },
+      bodyStyles: {
+        fontSize: slots.length >= 9 ? 5.1 : 5.6,
+        cellPadding: 1.4,
+        valign: 'middle',
+        lineColor: [203, 213, 225],
+        lineWidth: 0.18,
+        overflow: 'linebreak',
+      },
+      margin: { left: marginX, right: marginX, bottom: 14 },
+      didParseCell: (data) => {
+        if (data.section === 'head' && data.column.index === 0) {
+          data.cell.styles.halign = 'left';
+        }
+        if (data.section !== 'body') return;
+        const meta = rowMetas[data.row.index];
+        if (!meta) return;
+
+        if (data.column.index === 0) {
+          data.cell.styles.fillColor = meta.isMaintenance ? [226, 232, 240] : [241, 245, 249];
+          data.cell.styles.textColor = [15, 23, 42];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fontSize = 5.6;
+        } else {
+          const cellMeta = meta.cells[data.column.index - 1];
+          if (cellMeta) {
+            data.cell.styles.fillColor = cellMeta.fill;
+            data.cell.styles.textColor = cellMeta.textColor;
+            data.cell.styles.halign = cellMeta.text === '—' || cellMeta.text === 'Maintenance' ? 'center' : 'left';
+            data.cell.styles.fontStyle = cellMeta.text === 'Maintenance' ? 'italic' : 'normal';
+          }
+        }
+      },
     });
   } else if (ctx.reportType === 'audit') {
     const today = todayISO();

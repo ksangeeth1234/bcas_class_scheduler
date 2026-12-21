@@ -268,6 +268,8 @@ export type AppView =
   | 'timetable'
   | 'schedules'
   | 'halls'
+  | 'display'
   | 'auto-scheduler'
+  | 'reschedules'
   | 'reports'
   | 'staff';

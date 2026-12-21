@@ -708,6 +708,104 @@ export async function rescheduleWithHistory(params: {
   }
 }
 
+export async function createRescheduledScheduleWithHistory(params: {
+  uid: string;
+  originalDate: string;
+  originalTimeSlotIds: string[];
+  newDate: string;
+  newTimeSlotIds: string[];
+  lecturerId: string;
+  coLecturerId: string;
+  subjectLabel: string;
+  batchName: string;
+  classroomId: string;
+  enrolledStudents: number;
+  classType: ScheduleDoc['classType'];
+  notes: string;
+  reason: string;
+  lecturers: Lecturer[];
+  classrooms: Classroom[];
+}): Promise<string> {
+  const {
+    uid,
+    originalDate,
+    originalTimeSlotIds,
+    newDate,
+    newTimeSlotIds,
+    lecturerId,
+    coLecturerId,
+    subjectLabel,
+    batchName,
+    classroomId,
+    enrolledStudents,
+    classType,
+    notes,
+    reason,
+    lecturers,
+    classrooms,
+  } = params;
+
+  const lec = lecturers.find((l) => l.id === lecturerId);
+  if (!lec) throw new Error('Selected primary lecturer not found.');
+  const coLec = coLecturerId ? lecturers.find((l) => l.id === coLecturerId) : undefined;
+  const room = classroomId ? classrooms.find((c) => c.facilityId === classroomId) : undefined;
+
+  const origWin = getSlotWindow(originalTimeSlotIds);
+  const newWin = getSlotWindow(newTimeSlotIds);
+  const dt = parseLocalDate(newDate);
+  const scheduleId = makeSafeId('sch');
+  const historyId = makeSafeId('his');
+
+  try {
+    // Write schedule FIRST so scheduleHistory create rule exists() check passes
+    await setDoc(doc(db, SCHEDULES_COL, scheduleId), {
+      ownerId: uid,
+      scheduleDate: newDate,
+      scheduleMonth: dt.getMonth() + 1,
+      scheduleYear: dt.getFullYear(),
+      weekNumber: weekOfMonth(newDate),
+      dayName: getDayName(newDate),
+      timeSlotIds: newTimeSlotIds.slice(0, 12),
+      startTime: newWin.startTime,
+      endTime: newWin.endTime,
+      totalHours: Math.max(0.5, Math.min(16, newWin.totalHours)),
+      lecturerId: safeIdStr(lec.id, 64),
+      lecturerName: clamp(lec.name, 120),
+      coLecturerId: coLec ? safeIdStr(coLec.id, 64) : '',
+      coLecturerName: coLec ? clamp(coLec.name, 120) : '',
+      department: clamp(lec.department, 80),
+      subjectId: '',
+      subjectLabel: clamp(subjectLabel, 180),
+      batchName: clamp(batchName, 80),
+      classroomId: room ? safeIdStr(room.facilityId, 64) : '',
+      classroomName: room ? clamp(room.name, 120) : '',
+      hallCapacity: room ? room.capacity : 0,
+      enrolledStudents: Math.max(0, Math.min(1000, enrolledStudents)),
+      classType,
+      status: 'Scheduled',
+      notes: clamp(notes, 500),
+      seriesId: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(db, HISTORY_COL, historyId), {
+      ownerId: uid,
+      scheduleId,
+      originalDate,
+      originalTimeRange: `${origWin.startTime}–${origWin.endTime}`,
+      newDate,
+      newTimeRange: `${newWin.startTime}–${newWin.endTime}`,
+      reason: clamp(reason || 'Rescheduled during schedule entry', 400),
+      changedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `${SCHEDULES_COL}/${scheduleId}`);
+  }
+
+  return scheduleId;
+}
+
 export async function updateScheduleStatus(id: string, status: ScheduleDoc['status']): Promise<void> {
   try {
     await updateDoc(doc(db, SCHEDULES_COL, id), {

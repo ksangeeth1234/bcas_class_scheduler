@@ -30,8 +30,10 @@ import { DashboardView } from './components/DashboardView';
 import { ClassTrackerView } from './components/ClassTrackerView';
 import { TimetableView } from './components/TimetableView';
 import { AllSchedulesView } from './components/AllSchedulesView';
+import { LobbyDisplayView } from './components/LobbyDisplayView';
 import { HallsAvailabilityView } from './components/HallsAvailabilityView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
+import { RescheduleHistoryView } from './components/RescheduleHistoryView';
 import { ReportsView } from './components/ReportsView';
 import { StaffDirectoryView } from './components/StaffDirectoryView';
 import { ScheduleFormModal, ScheduleModalMode } from './components/ScheduleFormModal';
@@ -109,7 +111,9 @@ function SchedulerWorkspace() {
         setAccess(effective);
         if (!effective.canEdit) {
           setActiveView((prev) =>
-            prev === 'auto-scheduler' || prev === 'reports' ? 'dashboard' : prev
+            prev === 'auto-scheduler' || prev === 'reports' || prev === 'reschedules'
+              ? 'dashboard'
+              : prev
           );
         }
 
@@ -341,6 +345,15 @@ function SchedulerWorkspace() {
             />
           )}
 
+          {activeView === 'display' && (
+            <LobbyDisplayView
+              schedules={schedules}
+              classrooms={classrooms}
+              onRefresh={refreshData}
+              refreshing={loadingData}
+            />
+          )}
+
           {activeView === 'halls' && (
             <HallsAvailabilityView
               uid={user.uid}
@@ -367,6 +380,17 @@ function SchedulerWorkspace() {
                 showToast(msg, 'success');
                 setActiveView('timetable');
               }}
+            />
+          )}
+
+          {activeView === 'reschedules' && access.canEdit && (
+            <RescheduleHistoryView
+              schedules={schedules}
+              history={history}
+              onEdit={openEditSchedule}
+              onReschedule={openReschedule}
+              onRefresh={refreshData}
+              onToast={showToast}
             />
           )}
 

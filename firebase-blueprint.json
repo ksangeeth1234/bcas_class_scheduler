@@ -1,0 +1,197 @@
+{
+  "entities": {
+    "Schedule": {
+      "title": "Schedule",
+      "description": "A scheduled lecture, tutorial, or lab session linked to BCAS lecturers, day-specific time slots, and lecture hall capacity.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scheduleDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "scheduleMonth": { "type": "number", "description": "Month index 1 to 12" },
+        "scheduleYear": { "type": "number", "description": "Four-digit year" },
+        "weekNumber": { "type": "number", "description": "Week of month 1 to 6" },
+        "dayName": { "type": "string", "enum": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] },
+        "timeSlotIds": { "type": "array", "description": "Selected consecutive time slot IDs (1 to 12)" },
+        "startTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "endTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "totalHours": { "type": "number", "description": "Total duration in hours" },
+        "lecturerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lecturerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "coLecturerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "coLecturerName": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subjectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "subjectLabel": { "type": "string", "maxLength": 180 },
+        "batchName": { "type": "string", "maxLength": 80 },
+        "classroomId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "classroomName": { "type": "string", "maxLength": 120 },
+        "originalClassroomId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "originalClassroomName": { "type": "string", "maxLength": 120 },
+        "roomChangeType": { "type": "string", "enum": ["", "temporary", "permanent"] },
+        "enrolledStudents": { "type": "number", "description": "Expected students attending the session" },
+        "hallCapacity": { "type": "number", "description": "Total seat capacity snapshot of assigned classroom" },
+        "classType": { "type": "string", "enum": ["Physical", "Hybrid", "Online"] },
+        "status": { "type": "string", "enum": ["Scheduled", "Completed", "Cancelled", "Rescheduled"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "seriesId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "scheduleDate",
+        "scheduleMonth",
+        "scheduleYear",
+        "weekNumber",
+        "dayName",
+        "timeSlotIds",
+        "startTime",
+        "endTime",
+        "totalHours",
+        "lecturerId",
+        "lecturerName",
+        "coLecturerId",
+        "coLecturerName",
+        "department",
+        "subjectId",
+        "subjectLabel",
+        "batchName",
+        "classroomId",
+        "classroomName",
+        "enrolledStudents",
+        "hallCapacity",
+        "classType",
+        "status",
+        "notes",
+        "seriesId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomLecturer": {
+      "title": "CustomLecturer",
+      "description": "New lecturer added directly during scheduling when not present in the base BCAS directory.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lecturerCode": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "designation": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rank": { "type": "number", "description": "Hierarchy rank 1 to 9" },
+        "facultyType": { "type": "string", "enum": ["Internal", "Visiting"] },
+        "normHours": { "type": "number", "description": "Monthly norm hours" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "lecturerCode", "name", "department", "designation", "rank", "facultyType", "normHours", "createdAt", "updatedAt"]
+    },
+    "CustomClassroom": {
+      "title": "CustomClassroom",
+      "description": "New lecture hall or lab added directly during scheduling when not present in the base BCAS directory.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facilityId": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "capacity": { "type": "number", "description": "Total seat capacity 0 to 1000" },
+        "status": { "type": "string", "enum": ["Active", "Maintenance"] },
+        "equipmentNote": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "facilityId", "name", "category", "capacity", "status", "equipmentNote", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Custom or saved academic module/subject record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectCode": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-\\s]+$" },
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "department": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "subjectCode", "subjectName", "department", "createdAt", "updatedAt"]
+    },
+    "ClassroomSetting": {
+      "title": "ClassroomSetting",
+      "description": "Capacity, maintenance status, and equipment overrides for a BCAS lecture hall.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facilityId": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "capacity": { "type": "number", "description": "Seat capacity 0 to 1000" },
+        "status": { "type": "string", "enum": ["Active", "Maintenance"] },
+        "equipmentNote": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "facilityId", "capacity", "status", "equipmentNote", "createdAt", "updatedAt"]
+    },
+    "ScheduleHistory": {
+      "title": "ScheduleHistory",
+      "description": "Immutable audit record created whenever a scheduled class is rescheduled or relocated.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scheduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originalDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "originalTimeRange": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "newDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "newTimeRange": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "changedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "scheduleId", "originalDate", "originalTimeRange", "newDate", "newTimeRange", "reason", "changedAt"]
+    },
+    "UserRole": {
+      "title": "UserRole",
+      "description": "Role assignment document linking a Firebase Auth UID to admin or read-only viewer permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9._@\\-]*$" },
+        "label": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "viewer"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "label", "role", "assignedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/Schedule" },
+      "description": "Scheduled BCAS lectures, tutorials, and practical lab sessions."
+    },
+    "/customLecturers/{lecturerId}": {
+      "schema": { "$ref": "#/entities/CustomLecturer" },
+      "description": "Custom lecturers added inline during scheduling."
+    },
+    "/customClassrooms/{classroomId}": {
+      "schema": { "$ref": "#/entities/CustomClassroom" },
+      "description": "Custom lecture halls or labs added inline during scheduling."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Academic modules and subjects saved by staff."
+    },
+    "/classroomSettings/{classroomId}": {
+      "schema": { "$ref": "#/entities/ClassroomSetting" },
+      "description": "Seat capacity and operational status overrides keyed by owner and facility ID."
+    },
+    "/scheduleHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/ScheduleHistory" },
+      "description": "Immutable audit trail of rescheduled and relocated classes."
+    },
+    "/userRoles/{uid}": {
+      "schema": { "$ref": "#/entities/UserRole" },
+      "description": "RBAC role records granting admin or read-only viewer access across campus data."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "BCAS Campus Scheduler",
+  "description": "BCAS Campus academic staff, lecture hall seat availability, and conflict-free automatic class scheduling system backed by Firebase Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

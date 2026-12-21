@@ -1,0 +1,358 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedAdmin() {
+      return isVerified() && request.auth.token.email == 'sof23b215@uovt.ac.lk';
+    }
+
+    function hasRole(roleName) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/userRoles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.role == roleName;
+    }
+
+    function isAdmin() {
+      return isVerifiedAdmin() || hasRole('admin');
+    }
+
+    function isViewer() {
+      return hasRole('viewer');
+    }
+
+    function canWrite() {
+      return isAdmin() || (isVerified() && !isViewer());
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptId(id, maxLen) {
+      return id is string && id.size() <= maxLen && id.matches('^[a-zA-Z0-9_\\-]*$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isValidDayName(day) {
+      return day in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    }
+
+    function isValidClassType(ct) {
+      return ct in ['Physical', 'Hybrid', 'Online'];
+    }
+
+    function isValidScheduleStatus(st) {
+      return st in ['Scheduled', 'Completed', 'Cancelled', 'Rescheduled'];
+    }
+
+    function isValidRoomChangeFields(data) {
+      return (!('originalClassroomId' in data) || isValidOptId(data.originalClassroomId, 64))
+        && (!('originalClassroomName' in data) || (data.originalClassroomName is string && data.originalClassroomName.size() <= 120))
+        && (!('roomChangeType' in data) || (data.roomChangeType in ['', 'temporary', 'permanent']));
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'ownerId', 'scheduleDate', 'scheduleMonth', 'scheduleYear', 'weekNumber',
+          'dayName', 'timeSlotIds', 'startTime', 'endTime', 'totalHours',
+          'lecturerId', 'lecturerName', 'coLecturerId', 'coLecturerName',
+          'department', 'subjectId', 'subjectLabel', 'batchName',
+          'classroomId', 'classroomName', 'enrolledStudents', 'hallCapacity',
+          'classType', 'status', 'notes', 'seriesId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'scheduleDate', 'scheduleMonth', 'scheduleYear', 'weekNumber',
+          'dayName', 'timeSlotIds', 'startTime', 'endTime', 'totalHours',
+          'lecturerId', 'lecturerName', 'coLecturerId', 'coLecturerName',
+          'department', 'subjectId', 'subjectLabel', 'batchName',
+          'classroomId', 'classroomName', 'originalClassroomId', 'originalClassroomName', 'roomChangeType',
+          'enrolledStudents', 'hallCapacity',
+          'classType', 'status', 'notes', 'seriesId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidDateStr(data.scheduleDate)
+        && data.scheduleMonth is number && data.scheduleMonth >= 1 && data.scheduleMonth <= 12
+        && data.scheduleYear is number && data.scheduleYear >= 2020 && data.scheduleYear <= 2100
+        && data.weekNumber is number && data.weekNumber >= 1 && data.weekNumber <= 6
+        && isValidDayName(data.dayName)
+        && data.timeSlotIds is list && data.timeSlotIds.size() >= 1 && data.timeSlotIds.size() <= 12 && data.timeSlotIds[0] is string
+        && isValidTimeStr(data.startTime)
+        && isValidTimeStr(data.endTime)
+        && data.totalHours is number && data.totalHours > 0 && data.totalHours <= 16
+        && isValidId(data.lecturerId) && data.lecturerId.size() <= 64
+        && data.lecturerName is string && data.lecturerName.size() >= 1 && data.lecturerName.size() <= 120
+        && isValidOptId(data.coLecturerId, 64)
+        && data.coLecturerName is string && data.coLecturerName.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && isValidOptId(data.subjectId, 128)
+        && data.subjectLabel is string && data.subjectLabel.size() <= 180
+        && data.batchName is string && data.batchName.size() <= 80
+        && isValidOptId(data.classroomId, 64)
+        && data.classroomName is string && data.classroomName.size() <= 120
+        && isValidRoomChangeFields(data)
+        && data.enrolledStudents is number && data.enrolledStudents >= 0 && data.enrolledStudents <= 1000
+        && data.hallCapacity is number && data.hallCapacity >= 0 && data.hallCapacity <= 1000
+        && isValidClassType(data.classType)
+        && isValidScheduleStatus(data.status)
+        && data.notes is string && data.notes.size() <= 500
+        && isValidOptId(data.seriesId, 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomLecturer(data) {
+      return data.keys().hasAll(['ownerId', 'lecturerCode', 'name', 'department', 'designation', 'rank', 'facultyType', 'normHours', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'lecturerCode', 'name', 'department', 'designation', 'rank', 'facultyType', 'normHours', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.lecturerCode) && data.lecturerCode.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 80
+        && data.rank is number && data.rank >= 1 && data.rank <= 9
+        && data.facultyType in ['Internal', 'Visiting']
+        && data.normHours is number && data.normHours >= 0 && data.normHours <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomClassroom(data) {
+      return data.keys().hasAll(['ownerId', 'facilityId', 'name', 'category', 'capacity', 'status', 'equipmentNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'facilityId', 'name', 'category', 'capacity', 'status', 'equipmentNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.facilityId) && data.facilityId.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.capacity is number && data.capacity >= 0 && data.capacity <= 1000
+        && data.status in ['Active', 'Maintenance']
+        && data.equipmentNote is string && data.equipmentNote.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['ownerId', 'subjectCode', 'subjectName', 'department', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'subjectCode', 'subjectName', 'department', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.subjectCode is string && data.subjectCode.size() >= 1 && data.subjectCode.size() <= 24 && data.subjectCode.matches('^[a-zA-Z0-9_\\-\\s]+$')
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 140
+        && data.department is string && data.department.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassroomSetting(data) {
+      return data.keys().hasAll(['ownerId', 'facilityId', 'capacity', 'status', 'equipmentNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'facilityId', 'capacity', 'status', 'equipmentNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.facilityId) && data.facilityId.size() <= 40
+        && data.capacity is number && data.capacity >= 0 && data.capacity <= 1000
+        && data.status in ['Active', 'Maintenance']
+        && data.equipmentNote is string && data.equipmentNote.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScheduleHistory(data) {
+      return data.keys().hasAll(['ownerId', 'scheduleId', 'originalDate', 'originalTimeRange', 'newDate', 'newTimeRange', 'reason', 'changedAt'])
+        && data.keys().hasOnly(['ownerId', 'scheduleId', 'originalDate', 'originalTimeRange', 'newDate', 'newTimeRange', 'reason', 'changedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.scheduleId)
+        && isValidDateStr(data.originalDate)
+        && data.originalTimeRange is string && data.originalTimeRange.size() >= 1 && data.originalTimeRange.size() <= 40
+        && isValidDateStr(data.newDate)
+        && data.newTimeRange is string && data.newTimeRange.size() >= 1 && data.newTimeRange.size() <= 40
+        && data.reason is string && data.reason.size() <= 400
+        && data.changedAt is timestamp;
+    }
+
+    function isValidUserRole(data, docUid) {
+      return data.keys().hasAll(['uid', 'label', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'label', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid) && data.uid == docUid
+        && (!('username' in data) || (data.username is string && data.username.size() <= 64 && data.username.matches('^[a-zA-Z0-9._@\\-]*$')))
+        && data.label is string && data.label.size() <= 120
+        && data.role in ['admin', 'viewer']
+        && isValidId(data.assignedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /userRoles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isVerifiedAdmin());
+      allow list: if isVerifiedAdmin();
+      allow create: if isVerifiedAdmin()
+        && isValidId(uid)
+        && isValidUserRole(incoming(), uid)
+        && incoming().assignedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedAdmin()
+        && isValidId(uid)
+        && isValidUserRole(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().assignedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'label', 'role', 'assignedBy', 'updatedAt']);
+      allow delete: if isVerifiedAdmin() && isValidId(uid);
+    }
+
+    match /schedules/{scheduleId} {
+      allow get: if isSignedIn() && isValidId(scheduleId) && (existing().ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow create: if canWrite()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWrite()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().status in ['Scheduled', 'Rescheduled']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'scheduleDate', 'scheduleMonth', 'scheduleYear', 'weekNumber', 'dayName',
+              'timeSlotIds', 'startTime', 'endTime', 'totalHours',
+              'lecturerId', 'lecturerName', 'coLecturerId', 'coLecturerName',
+              'department', 'subjectId', 'subjectLabel', 'batchName',
+              'classroomId', 'classroomName', 'originalClassroomId', 'originalClassroomName', 'roomChangeType',
+              'enrolledStudents', 'hallCapacity',
+              'classType', 'status', 'notes', 'seriesId', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if canWrite() && isValidId(scheduleId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /customLecturers/{lecturerId} {
+      allow get: if isSignedIn() && isValidId(lecturerId) && (existing().ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow create: if canWrite()
+        && isValidId(lecturerId)
+        && isValidCustomLecturer(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWrite()
+        && isValidId(lecturerId)
+        && isValidCustomLecturer(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().lecturerCode == existing().lecturerCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'designation', 'rank', 'facultyType', 'normHours', 'updatedAt']);
+      allow delete: if canWrite() && isValidId(lecturerId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /customClassrooms/{classroomId} {
+      allow get: if isSignedIn() && isValidId(classroomId) && (existing().ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow create: if canWrite()
+        && isValidId(classroomId)
+        && isValidCustomClassroom(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWrite()
+        && isValidId(classroomId)
+        && isValidCustomClassroom(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().facilityId == existing().facilityId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'capacity', 'status', 'equipmentNote', 'updatedAt']);
+      allow delete: if canWrite() && isValidId(classroomId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isSignedIn() && isValidId(subjectId) && (existing().ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow create: if canWrite()
+        && isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWrite()
+        && isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['subjectCode', 'subjectName', 'department', 'updatedAt']);
+      allow delete: if canWrite() && isValidId(subjectId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /classroomSettings/{classroomId} {
+      allow get: if isSignedIn() && isValidId(classroomId) && (existing().ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow create: if canWrite()
+        && isValidId(classroomId)
+        && isValidClassroomSetting(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWrite()
+        && isValidId(classroomId)
+        && isValidClassroomSetting(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().facilityId == existing().facilityId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['capacity', 'status', 'equipmentNote', 'updatedAt']);
+      allow delete: if canWrite() && isValidId(classroomId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /scheduleHistory/{historyId} {
+      allow get: if isSignedIn() && isValidId(historyId) && (existing().ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || isViewer());
+      allow create: if canWrite()
+        && isValidId(historyId)
+        && isValidScheduleHistory(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().changedAt == request.time
+        && exists(/databases/$(database)/documents/schedules/$(incoming().scheduleId))
+        && (get(/databases/$(database)/documents/schedules/$(incoming().scheduleId)).data.ownerId == request.auth.uid || isAdmin());
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(historyId);
+    }
+  }
+}

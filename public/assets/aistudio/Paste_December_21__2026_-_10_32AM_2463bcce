@@ -1,0 +1,2885 @@
+<?php
+// ============================================================
+// Schedule Form (Add / Edit / Reschedule)
+// BCAS City Campus Colombo
+// ============================================================
+
+require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/functions.php';
+
+requireAdmin('../login.php');
+
+$pdo = getDB();
+
+$mode = 'add'; // add | edit | reschedule
+$schedule = null;
+
+$editId = (int)($_GET['edit'] ?? 0);
+$rescheduleId = (int)($_GET['reschedule'] ?? 0);
+
+// ============================================================
+// Load existing schedule for Edit / Reschedule
+// ============================================================
+
+if ($editId) {
+
+    $mode = 'edit';
+
+    $stmt = $pdo->prepare('SELECT * FROM schedules WHERE id = ?');
+    $stmt->execute([$editId]);
+
+    $schedule = $stmt->fetch();
+
+    if (!$schedule) {
+        setFlash('danger', 'Schedule not found.');
+        header('Location: schedules.php');
+        exit;
+    }
+
+} elseif ($rescheduleId) {
+
+    $mode = 'reschedule';
+
+    $stmt = $pdo->prepare('SELECT * FROM schedules WHERE id = ?');
+    $stmt->execute([$rescheduleId]);
+
+    $schedule = $stmt->fetch();
+
+    if (!$schedule) {
+        setFlash('danger', 'Schedule not found.');
+        header('Location: schedules.php');
+        exit;
+    }
+}
+
+// ============================================================
+// Page settings
+// ============================================================
+
+$pageTitle = $mode === 'add'
+    ? 'Add Schedule'
+    : ($mode === 'edit' ? 'Edit Schedule' : 'Reschedule Class');
+
+$currentPage = $mode === 'add'
+    ? 'schedule_add'
+    : 'schedules';
+
+// ============================================================
+// Handle POST
+// ============================================================
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
+    verifyCsrf();
+
+    $postAction = $_POST['form_action'] ?? 'add';
+
+    $lecturerId = (int)($_POST['lecturer_id'] ?? 0);
+
+    // Multi-slot: collect time_slot_ids[] array
+    $rawSlotIds  = $_POST['time_slot_ids'] ?? [];
+    $timeSlotIds = [];
+    foreach ((array)$rawSlotIds as $sid) {
+        $s = (int)$sid;
+        if ($s > 0) $timeSlotIds[] = $s;
+    }
+    $timeSlotIds = array_unique($timeSlotIds);
+    // Primary slot = first in list (for backward compatibility)
+    $timeSlotId  = !empty($timeSlotIds) ? $timeSlotIds[0] : 0;
+
+    $scheduleDate = $_POST['schedule_date'] ?? '';
+
+    $classType = in_array(
+        $_POST['class_type'] ?? '',
+        ['Physical', 'Hybrid', 'Online'],
+        true
+    )
+        ? $_POST['class_type']
+        : 'Physical';
+
+    $subjectId   = (int)($_POST['subject_id']    ?? 0) ?: null;
+    $classroomId = (int)($_POST['classroom_id']  ?? 0) ?: null;
+    $coLecturerId = (int)($_POST['co_lecturer_id'] ?? 0) ?: null;
+    // Don't allow same lecturer as both primary and co-lecturer
+    if ($coLecturerId && $coLecturerId === $lecturerId) $coLecturerId = null;
+
+    // ── NEW SUBJECT INLINE SAVE ─────────────────────────────────────────────
+    // If no subject was matched from the datalist but the user typed a name,
+    // save a new subject automatically and use its id.
+    if (!$subjectId) {
+        $newSubjectName = trim($_POST['new_subject_name'] ?? '');
+        $newSubjectCode = trim($_POST['new_subject_code'] ?? '');
+        if ($newSubjectName !== '') {
+            // generate a code if none given
+            if ($newSubjectCode === '') {
+                $newSubjectCode = strtoupper(substr(preg_replace('/\s+/', '', $newSubjectName), 0, 10));
+            }
+            try {
+                $insSub = $pdo->prepare('INSERT INTO subjects (subject_code, subject_name) VALUES (?, ?)');
+                $insSub->execute([$newSubjectCode, $newSubjectName]);
+                $subjectId = (int)$pdo->lastInsertId();
+            } catch (PDOException $e) {
+                // code conflict: try to fetch existing
+                $exSub = $pdo->prepare('SELECT id FROM subjects WHERE subject_code = ? OR subject_name = ? LIMIT 1');
+                $exSub->execute([$newSubjectCode, $newSubjectName]);
+                $subjectId = (int)($exSub->fetchColumn() ?: 0) ?: null;
+            }
+        }
+    }
+    // ── END NEW SUBJECT ──────────────────────────────────────────────────────
+
+    $notes = trim($_POST['notes'] ?? '');
+
+    $status = in_array(
+        $_POST['status'] ?? '',
+        ['Scheduled', 'Completed', 'Cancelled', 'Rescheduled'],
+        true
+    )
+        ? $_POST['status']
+        : 'Scheduled';
+
+    $repeatWeekly  = !empty($_POST['repeat_weekly']);
+    // Read future/previous weeks directly — never rely on a JS-set hidden field
+    $futureWeeks   = $repeatWeekly ? max(0, min(52, (int)($_POST['future_weeks']   ?? 0))) : 0;
+    $previousWeeks = $repeatWeekly ? max(0, min(52, (int)($_POST['previous_weeks'] ?? 0))) : 0;
+
+    // ========================================================
+    // Basic validation
+    // ========================================================
+
+    // Classroom is required only when class type is NOT Online
+    $classroomRequired = ($classType !== 'Online');
+
+    if (!$lecturerId || empty($timeSlotIds) || !$scheduleDate || ($classroomRequired && !$classroomId)) {
+
+        setFlash(
+            'danger',
+            'Lecturer, at least one time slot, and date are required.' .
+            ($classroomRequired ? ' Classroom is also required for Physical/Hybrid classes.' : '')
+        );
+
+    } else {
+
+        try {
+
+            $dt = new DateTime($scheduleDate);
+
+            $monthN = (int)$dt->format('n');
+            $year = (int)$dt->format('Y');
+            $weekN = weekOfMonth($scheduleDate);
+            $dayName = $dt->format('l');
+
+            // ====================================================
+            // Get selected time slots (multi-slot)
+            // ====================================================
+
+            $phStr = implode(',', array_fill(0, count($timeSlotIds), '?'));
+            $slotsQ = $pdo->prepare(
+                "SELECT * FROM time_slots WHERE id IN ($phStr) ORDER BY start_time ASC"
+            );
+            $slotsQ->execute($timeSlotIds);
+            $selectedSlots = $slotsQ->fetchAll();
+
+            // Validate all requested slot IDs were found
+            if (count($selectedSlots) !== count($timeSlotIds)) {
+
+                setFlash(
+                    'danger',
+                    'One or more selected time slots were not found.'
+                );
+
+            } else {
+
+                // Primary slot (earliest by start_time)
+                $slot = $selectedSlots[0];
+
+                // Combined window for conflict checks
+                $combinedStart = $selectedSlots[0]['start_time'];
+                $combinedEnd   = end($selectedSlots)['end_time'];
+
+                // Total hours = sum of all selected slots
+                $totalHoursCalc = array_sum(array_column($selectedSlots, 'duration_hrs'));
+
+                // ====================================================
+                // Conflict check
+                // ====================================================
+
+                $conflictSql = '
+                    SELECT s.id
+                    FROM schedules s
+                    JOIN time_slots ts
+                        ON s.time_slot_id = ts.id
+                    WHERE s.lecturer_id = ?
+                      AND s.schedule_date = ?
+                      AND s.status NOT IN ("Cancelled", "Rescheduled")
+                      AND ts.start_time < ?
+                      AND ts.end_time > ?
+                ';
+
+                if ($postAction !== 'add') {
+                    $conflictSql .= ' AND s.id != ?';
+                }
+
+                $conflictQ = $pdo->prepare($conflictSql);
+
+                $cParams = [
+                    $lecturerId,
+                    $scheduleDate,
+                    $combinedEnd,
+                    $combinedStart
+                ];
+
+                if ($postAction !== 'add') {
+                    $cParams[] = (int)($_POST['schedule_id'] ?? 0);
+                }
+
+                $conflictQ->execute($cParams);
+
+                $conflict = $conflictQ->fetch();
+
+                // Classroom conflict check
+                $classroomConflict = null;
+                if ($classroomId) {
+                    $classroomConflictSql = '
+                        SELECT s.id, c.name AS classroom_name
+                        FROM schedules s
+                        JOIN time_slots ts ON s.time_slot_id = ts.id
+                        JOIN classrooms c ON s.classroom_id = c.id
+                        WHERE s.classroom_id = ?
+                          AND s.schedule_date = ?
+                          AND s.status NOT IN ("Cancelled", "Rescheduled")
+                          AND ts.start_time < ?
+                          AND ts.end_time > ?
+                    ';
+                    if ($postAction !== 'add') {
+                        $classroomConflictSql .= ' AND s.id != ?';
+                    }
+                    $classroomConflictQ = $pdo->prepare($classroomConflictSql);
+                    $cParamsC = [
+                        $classroomId,
+                        $scheduleDate,
+                        $combinedEnd,
+                        $combinedStart
+                    ];
+                    if ($postAction !== 'add') {
+                        $cParamsC[] = (int)($_POST['schedule_id'] ?? 0);
+                    }
+                    $classroomConflictQ->execute($cParamsC);
+                    $classroomConflict = $classroomConflictQ->fetch();
+                }
+
+                // ====================================================
+                // Conflict found
+                // ====================================================
+
+                if ($conflict) {
+
+                    setFlash(
+                        'danger',
+                        'Schedule Conflict! This lecturer is already assigned to another class during this time period.'
+                    );
+
+                } elseif ($classroomConflict) {
+
+                    setFlash(
+                        'danger',
+                        'Schedule Conflict! The classroom ' . htmlspecialchars($classroomConflict['classroom_name']) . ' is already booked during this time period.'
+                    );
+
+                } else {
+
+                    // ====================================================
+                    // Save schedule
+                    // ====================================================
+
+                    if ($postAction === 'add') {
+
+                        // ============================================================
+                        // ADD – wrapped in a transaction
+                        // ============================================================
+                        $pdo->beginTransaction();
+                        try {
+
+                        $ins = $pdo->prepare(
+                            'INSERT INTO schedules
+                            (
+                                schedule_month, schedule_year, week_number, schedule_date,
+                                day_name, time_slot_id, total_hours, lecturer_id, co_lecturer_id,
+                                subject_id, classroom_id, class_type, status, notes, created_by
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        );
+                        $ins->execute([
+                            $monthN, $year, $weekN, $scheduleDate, $dayName,
+                            $timeSlotId, $totalHoursCalc, $lecturerId, $coLecturerId, $subjectId,
+                            $classroomId, $classType, $status, $notes, currentUserId()
+                        ]);
+                        $newScheduleId = (int)$pdo->lastInsertId();
+
+                        $insSts = $pdo->prepare(
+                            'INSERT IGNORE INTO schedule_time_slots (schedule_id, time_slot_id, sort_order) VALUES (?, ?, ?)'
+                        );
+                        foreach ($timeSlotIds as $i => $stId) {
+                            $insSts->execute([$newScheduleId, $stId, $i]);
+                        }
+
+                        // ---- Helper: build a list of weekly dates (step = +7 or -7) ----
+                        // duplicate-check: skip if same lecturer+date+primary_slot already exists
+                        $dupCheck = $pdo->prepare(
+                            'SELECT COUNT(*) FROM schedules
+                             WHERE lecturer_id=? AND schedule_date=? AND time_slot_id=?
+                               AND status NOT IN ("Cancelled","Rescheduled")'
+                        );
+                        $insCopy = $pdo->prepare(
+                            'INSERT INTO schedules
+                            (schedule_month, schedule_year, week_number, schedule_date,
+                             day_name, time_slot_id, total_hours, lecturer_id, co_lecturer_id,
+                             subject_id, classroom_id, class_type, status, notes, created_by)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        );
+                        $insStsCopy = $pdo->prepare(
+                            'INSERT IGNORE INTO schedule_time_slots (schedule_id, time_slot_id, sort_order) VALUES (?, ?, ?)'
+                        );
+
+                        $addCopiesCreated = 0;
+                        $addCopiesSkipped = 0;
+
+                        // Future weeks
+                        if ($futureWeeks > 0) {
+                            $copyDt = clone $dt;
+                            for ($w = 0; $w < $futureWeeks; $w++) {
+                                $copyDt->modify('+7 days');
+                                $copyDate  = $copyDt->format('Y-m-d');
+                                $dupCheck->execute([$lecturerId, $copyDate, $timeSlotId]);
+                                if ($dupCheck->fetchColumn() > 0) { $addCopiesSkipped++; continue; }
+                                $copyMonth = (int)$copyDt->format('n');
+                                $copyYear  = (int)$copyDt->format('Y');
+                                $insCopy->execute([
+                                    $copyMonth, $copyYear, weekOfMonth($copyDate), $copyDate,
+                                    $copyDt->format('l'), $timeSlotId, $totalHoursCalc,
+                                    $lecturerId, $coLecturerId, $subjectId, $classroomId,
+                                    $classType, 'Scheduled', $notes, currentUserId()
+                                ]);
+                                $copyId = (int)$pdo->lastInsertId();
+                                foreach ($timeSlotIds as $i => $stId) { $insStsCopy->execute([$copyId, $stId, $i]); }
+                                $addCopiesCreated++;
+                            }
+                        }
+
+                        // Previous weeks
+                        if ($previousWeeks > 0) {
+                            $copyDt = clone $dt;
+                            for ($w = 0; $w < $previousWeeks; $w++) {
+                                $copyDt->modify('-7 days');
+                                $copyDate  = $copyDt->format('Y-m-d');
+                                $dupCheck->execute([$lecturerId, $copyDate, $timeSlotId]);
+                                if ($dupCheck->fetchColumn() > 0) { $addCopiesSkipped++; continue; }
+                                $copyMonth = (int)$copyDt->format('n');
+                                $copyYear  = (int)$copyDt->format('Y');
+                                $insCopy->execute([
+                                    $copyMonth, $copyYear, weekOfMonth($copyDate), $copyDate,
+                                    $copyDt->format('l'), $timeSlotId, $totalHoursCalc,
+                                    $lecturerId, $coLecturerId, $subjectId, $classroomId,
+                                    $classType, 'Scheduled', $notes, currentUserId()
+                                ]);
+                                $copyId = (int)$pdo->lastInsertId();
+                                foreach ($timeSlotIds as $i => $stId) { $insStsCopy->execute([$copyId, $stId, $i]); }
+                                $addCopiesCreated++;
+                            }
+                        }
+
+                        $pdo->commit();
+
+                        $addMsg = 'Schedule created successfully.';
+                        $totalAffected = 1 + $addCopiesCreated;
+                        if ($addCopiesCreated > 0) {
+                            $addMsg .= " Also applied to {$addCopiesCreated} additional week" . ($addCopiesCreated === 1 ? '' : 's') . " ({$totalAffected} dates total).";
+                        }
+                        if ($addCopiesSkipped > 0) {
+                            $addMsg .= " {$addCopiesSkipped} date" . ($addCopiesSkipped === 1 ? '' : 's') . " skipped (already had a schedule).";
+                        }
+                        setFlash('success', $addMsg);
+
+                        } catch (Exception $e) {
+                            $pdo->rollBack();
+                            throw $e;
+                        }
+
+                    } elseif ($postAction === 'edit') {
+
+                        // ============================================================
+                        // EDIT – wrapped in a transaction
+                        // ============================================================
+                        $pdo->beginTransaction();
+                        try {
+
+                        $sid = (int)($_POST['schedule_id'] ?? 0);
+
+                        $upd = $pdo->prepare(
+                            'UPDATE schedules
+                             SET
+                                schedule_month = ?, schedule_year = ?, week_number = ?,
+                                schedule_date = ?, day_name = ?, time_slot_id = ?,
+                                total_hours = ?, lecturer_id = ?, co_lecturer_id = ?, subject_id = ?,
+                                classroom_id = ?, class_type = ?, status = ?, notes = ?
+                             WHERE id = ?'
+                        );
+                        $upd->execute([
+                            $monthN, $year, $weekN, $scheduleDate, $dayName, $timeSlotId,
+                            $totalHoursCalc, $lecturerId, $coLecturerId, $subjectId, $classroomId,
+                            $classType, $status, $notes, $sid
+                        ]);
+
+                        $pdo->prepare('DELETE FROM schedule_time_slots WHERE schedule_id = ?')->execute([$sid]);
+                        $insSts = $pdo->prepare(
+                            'INSERT IGNORE INTO schedule_time_slots (schedule_id, time_slot_id, sort_order) VALUES (?, ?, ?)'
+                        );
+                        foreach ($timeSlotIds as $i => $stId) {
+                            $insSts->execute([$sid, $stId, $i]);
+                        }
+
+                        $dupCheck = $pdo->prepare(
+                            'SELECT COUNT(*) FROM schedules
+                             WHERE lecturer_id=? AND schedule_date=? AND time_slot_id=?
+                               AND status NOT IN ("Cancelled","Rescheduled") AND id != ?'
+                        );
+                        $insCopy = $pdo->prepare(
+                            'INSERT INTO schedules
+                            (schedule_month, schedule_year, week_number, schedule_date,
+                             day_name, time_slot_id, total_hours, lecturer_id, co_lecturer_id,
+                             subject_id, classroom_id, class_type, status, notes, created_by)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        );
+                        $insStsCopy = $pdo->prepare(
+                            'INSERT IGNORE INTO schedule_time_slots (schedule_id, time_slot_id, sort_order) VALUES (?, ?, ?)'
+                        );
+
+                        $editCopiesCreated = 0;
+                        $editCopiesSkipped = 0;
+
+                        // Future weeks
+                        if ($futureWeeks > 0) {
+                            $copyDt = clone $dt;
+                            for ($w = 0; $w < $futureWeeks; $w++) {
+                                $copyDt->modify('+7 days');
+                                $copyDate  = $copyDt->format('Y-m-d');
+                                $dupCheck->execute([$lecturerId, $copyDate, $timeSlotId, $sid]);
+                                if ($dupCheck->fetchColumn() > 0) { $editCopiesSkipped++; continue; }
+                                $insCopy->execute([
+                                    (int)$copyDt->format('n'), (int)$copyDt->format('Y'),
+                                    weekOfMonth($copyDate), $copyDate, $copyDt->format('l'),
+                                    $timeSlotId, $totalHoursCalc, $lecturerId, $coLecturerId, $subjectId,
+                                    $classroomId, $classType, 'Scheduled', $notes, currentUserId()
+                                ]);
+                                $copyId = (int)$pdo->lastInsertId();
+                                foreach ($timeSlotIds as $i => $stId) { $insStsCopy->execute([$copyId, $stId, $i]); }
+                                $editCopiesCreated++;
+                            }
+                        }
+
+                        // Previous weeks
+                        if ($previousWeeks > 0) {
+                            $copyDt = clone $dt;
+                            for ($w = 0; $w < $previousWeeks; $w++) {
+                                $copyDt->modify('-7 days');
+                                $copyDate  = $copyDt->format('Y-m-d');
+                                $dupCheck->execute([$lecturerId, $copyDate, $timeSlotId, $sid]);
+                                if ($dupCheck->fetchColumn() > 0) { $editCopiesSkipped++; continue; }
+                                $insCopy->execute([
+                                    (int)$copyDt->format('n'), (int)$copyDt->format('Y'),
+                                    weekOfMonth($copyDate), $copyDate, $copyDt->format('l'),
+                                    $timeSlotId, $totalHoursCalc, $lecturerId, $coLecturerId, $subjectId,
+                                    $classroomId, $classType, 'Scheduled', $notes, currentUserId()
+                                ]);
+                                $copyId = (int)$pdo->lastInsertId();
+                                foreach ($timeSlotIds as $i => $stId) { $insStsCopy->execute([$copyId, $stId, $i]); }
+                                $editCopiesCreated++;
+                            }
+                        }
+
+                        $pdo->commit();
+
+                        $editMsg = 'Schedule updated successfully.';
+                        $totalAffectedE = 1 + $editCopiesCreated;
+                        if ($editCopiesCreated > 0) {
+                            $editMsg .= " Also applied to {$editCopiesCreated} additional week" . ($editCopiesCreated === 1 ? '' : 's') . " ({$totalAffectedE} dates total).";
+                        }
+                        if ($editCopiesSkipped > 0) {
+                            $editMsg .= " {$editCopiesSkipped} date" . ($editCopiesSkipped === 1 ? '' : 's') . " skipped (already had a schedule).";
+                        }
+                        setFlash('success', $editMsg);
+
+                        } catch (Exception $e) {
+                            $pdo->rollBack();
+                            throw $e;
+                        }
+
+                    } elseif ($postAction === 'reschedule') {
+
+                        // --------------------------------------------
+                        // RESCHEDULE
+                        // --------------------------------------------
+
+                        $sid = (int)($_POST['schedule_id'] ?? 0);
+
+                        $reason = trim(
+                            $_POST['reschedule_reason'] ?? ''
+                        );
+
+                        // Get original schedule
+                        $origQ = $pdo->prepare(
+                            'SELECT schedule_date, time_slot_id
+                             FROM schedules
+                             WHERE id = ?'
+                        );
+
+                        $origQ->execute([$sid]);
+
+                        $orig = $origQ->fetch();
+
+                        if (!$orig) {
+
+                            setFlash(
+                                'danger',
+                                'Original schedule was not found.'
+                            );
+
+                        } else {
+
+                            // ----------------------------------------
+                            // Insert reschedule history
+                            // ----------------------------------------
+
+                            $hist = $pdo->prepare(
+                                'INSERT INTO schedule_history
+                                (
+                                    schedule_id,
+                                    original_date,
+                                    original_time_slot_id,
+                                    new_date,
+                                    new_time_slot_id,
+                                    reason,
+                                    changed_by
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?)'
+                            );
+
+                            $hist->execute([
+                                $sid,
+                                $orig['schedule_date'],
+                                $orig['time_slot_id'],
+                                $scheduleDate,
+                                $timeSlotId,
+                                $reason,
+                                currentUserId()
+                            ]);
+
+                            // ----------------------------------------
+                            // Update schedule
+                            // ----------------------------------------
+
+                            $upd = $pdo->prepare(
+                                'UPDATE schedules
+                                 SET
+                                    schedule_month = ?,
+                                    schedule_year = ?,
+                                    week_number = ?,
+                                    schedule_date = ?,
+                                    day_name = ?,
+                                    time_slot_id = ?,
+                                    total_hours = ?,
+                                    status = "Scheduled",
+                                    notes = ?
+                                 WHERE id = ?'
+                            );
+
+                            $upd->execute([
+                                $monthN,
+                                $year,
+                                $weekN,
+                                $scheduleDate,
+                                $dayName,
+                                $timeSlotId,
+                                $totalHoursCalc,
+                                $notes,
+                                $sid
+                            ]);
+
+                            // Update junction table for reschedule
+                            $pdo->prepare('DELETE FROM schedule_time_slots WHERE schedule_id = ?')->execute([$sid]);
+                            $insSts = $pdo->prepare(
+                                'INSERT IGNORE INTO schedule_time_slots (schedule_id, time_slot_id, sort_order) VALUES (?, ?, ?)'
+                            );
+                            foreach ($timeSlotIds as $i => $stId) {
+                                $insSts->execute([$sid, $stId, $i]);
+                            }
+
+                            setFlash(
+                                'success',
+                                'Schedule rescheduled successfully.'
+                            );
+                        }
+                    }
+
+                    // Redirect after successful operation
+                    header('Location: schedules.php');
+                    exit;
+                }
+            }
+
+        } catch (PDOException $e) {
+
+            setFlash(
+                'danger',
+                'Error saving schedule: ' . $e->getMessage()
+            );
+
+        } catch (Exception $e) {
+
+            setFlash(
+                'danger',
+                'Error processing schedule: ' . $e->getMessage()
+            );
+        }
+    }
+}
+
+// ============================================================
+// Fetch data for dropdowns
+// ============================================================
+
+$lecturers = $pdo->query(
+    'SELECT
+        l.id,
+        l.name,
+        l.lecturer_id,
+        l.lecturer_type,
+        l.designation,
+        l.norm_hours,
+        d.id AS dept_id,
+        COALESCE(d.name, "No Department") AS dept_name
+     FROM lecturers l
+     LEFT JOIN departments d
+        ON l.department_id = d.id
+     WHERE l.status = "active"
+     ORDER BY d.name ASC, l.name ASC'
+)->fetchAll();
+
+// Group & sort department-wise by academic hierarchy rank
+$deptLecturers = [];
+foreach ($lecturers as $l) {
+    $deptLecturers[$l['dept_name']][] = $l;
+}
+ksort($deptLecturers);
+if (isset($deptLecturers['No Department'])) {
+    $unassigned = $deptLecturers['No Department'];
+    unset($deptLecturers['No Department']);
+    $deptLecturers['No Department'] = $unassigned;
+}
+
+foreach ($deptLecturers as $dName => &$lecs) {
+    usort($lecs, function($a, $b) {
+        $rankA = designationRank($a['designation'] ?? '');
+        $rankB = designationRank($b['designation'] ?? '');
+        if ($rankA !== $rankB) return $rankA <=> $rankB;
+        if ($a['lecturer_type'] !== $b['lecturer_type']) {
+            return $a['lecturer_type'] === 'Internal' ? -1 : 1;
+        }
+        return strcmp($a['name'], $b['name']);
+    });
+}
+unset($lecs);
+
+$timeSlots = $pdo->query(
+    'SELECT *
+     FROM time_slots
+     ORDER BY start_time'
+)->fetchAll();
+
+$subjects = $pdo->query(
+    'SELECT *
+     FROM subjects
+     ORDER BY subject_name'
+)->fetchAll();
+
+$classrooms = $pdo->query(
+    'SELECT *
+     FROM classrooms
+     WHERE status = "active"
+     ORDER BY name'
+)->fetchAll();
+
+// Load currently-selected time slot IDs for edit/reschedule
+$selectedSlotIds = [];
+if ($schedule) {
+    $stsQ = $pdo->prepare(
+        'SELECT time_slot_id FROM schedule_time_slots WHERE schedule_id = ? ORDER BY sort_order ASC'
+    );
+    $stsQ->execute([$schedule['id']]);
+    $selectedSlotIds = $stsQ->fetchAll(PDO::FETCH_COLUMN);
+    // Fallback: if junction table is empty, use the primary time_slot_id
+    if (empty($selectedSlotIds) && !empty($schedule['time_slot_id'])) {
+        $selectedSlotIds = [(int)$schedule['time_slot_id']];
+    }
+} elseif ($mode === 'add' && !empty($_GET['prefill_slot'])) {
+    $selectedSlotIds = [(int)$_GET['prefill_slot']];
+}
+
+
+?>
+
+<?php include __DIR__ . '/../includes/header.php'; ?>
+
+<script>
+    var BASE_URL = '<?= htmlspecialchars(BASE_URL, ENT_QUOTES, 'UTF-8') ?>';
+</script>
+
+<meta
+    name="csrf-token"
+    content="<?= htmlspecialchars(csrfToken(), ENT_QUOTES, 'UTF-8') ?>"
+>
+
+<div class="page-wrapper">
+
+    <?php include __DIR__ . '/../includes/sidebar.php'; ?>
+
+    <div class="main-content">
+
+        <!-- =====================================================
+             PAGE HEADER
+        ====================================================== -->
+
+        <div class="page-header">
+
+            <div class="d-flex justify-content-between align-items-center">
+
+                <div>
+
+                    <h1>
+                        <i class="fas fa-<?=
+                            $mode === 'add'
+                                ? 'plus-circle'
+                                : ($mode === 'edit'
+                                    ? 'edit'
+                                    : 'exchange-alt')
+                        ?> me-2"></i>
+
+                        <?= htmlspecialchars(
+                            $pageTitle,
+                            ENT_QUOTES,
+                            'UTF-8'
+                        ) ?>
+                    </h1>
+
+                    <nav aria-label="breadcrumb">
+
+                        <ol class="breadcrumb mb-0">
+
+                            <li class="breadcrumb-item">
+                                <a
+                                    href="dashboard.php"
+                                    class="text-white-50"
+                                >
+                                    Dashboard
+                                </a>
+                            </li>
+
+                            <li class="breadcrumb-item">
+                                <a
+                                    href="schedules.php"
+                                    class="text-white-50"
+                                >
+                                    Schedules
+                                </a>
+                            </li>
+
+                            <li class="breadcrumb-item active">
+                                <?= htmlspecialchars(
+                                    $pageTitle,
+                                    ENT_QUOTES,
+                                    'UTF-8'
+                                ) ?>
+                            </li>
+
+                        </ol>
+
+                    </nav>
+
+                </div>
+
+                <a
+                    href="schedules.php"
+                    class="btn btn-light"
+                >
+                    <i class="fas fa-arrow-left me-2"></i>
+                    Back
+                </a>
+
+            </div>
+
+        </div>
+
+        <!-- =====================================================
+             FLASH MESSAGE
+        ====================================================== -->
+
+        <?= renderFlash() ?>
+
+
+        <!-- =====================================================
+             ORIGINAL SCHEDULE - RESCHEDULE ONLY
+        ====================================================== -->
+
+        <?php if ($mode === 'reschedule' && $schedule): ?>
+
+            <div class="card mb-4">
+
+                <div class="card-body p-4">
+                    
+
+                    <div class="form-section-title">
+                        <i class="fas fa-history me-2"></i>
+                        Original Schedule
+                    </div>
+
+                    <div class="row g-3">
+
+                        <?php
+
+                        $origSlotQ = $pdo->prepare(
+                            'SELECT *
+                             FROM time_slots
+                             WHERE id = ?'
+                        );
+
+                        $origSlotQ->execute([
+                            $schedule['time_slot_id']
+                        ]);
+
+                        $origSlot = $origSlotQ->fetch();
+
+
+                        $origLecQ = $pdo->prepare(
+                            'SELECT name
+                             FROM lecturers
+                             WHERE id = ?'
+                        );
+
+                        $origLecQ->execute([
+                            $schedule['lecturer_id']
+                        ]);
+
+                        $origLec = $origLecQ->fetchColumn();
+
+                        $origRoom = '';
+                        if (!empty($schedule['classroom_id'])) {
+                            $origRoomQ = $pdo->prepare(
+                                'SELECT name FROM classrooms WHERE id = ?'
+                            );
+                            $origRoomQ->execute([
+                                $schedule['classroom_id']
+                            ]);
+                            $origRoom = $origRoomQ->fetchColumn();
+                        }
+
+                        ?>
+
+                        <div class="col-md-3">
+
+                            <div class="info-card">
+
+                                <div class="info-row">
+
+                                    <span class="info-label">
+                                        Date
+                                    </span>
+
+                                    <span class="info-value">
+                                        <?= formatDate(
+                                            $schedule['schedule_date']
+                                        ) ?>
+                                    </span>
+
+                                </div>
+
+                                <div class="info-row">
+
+                                    <span class="info-label">
+                                        Day
+                                    </span>
+
+                                    <span class="info-value">
+                                        <?= htmlspecialchars(
+                                            $schedule['day_name'],
+                                            ENT_QUOTES,
+                                            'UTF-8'
+                                        ) ?>
+                                    </span>
+
+                                </div>
+
+                            </div>
+
+                        </div>
+
+
+                        <div class="col-md-3">
+
+                            <div class="info-card">
+
+                                <div class="info-row">
+
+                                    <span class="info-label">
+                                        Time
+                                    </span>
+
+                                    <span class="info-value">
+                                        <?= htmlspecialchars(
+                                            $origSlot['label'] ?? '',
+                                            ENT_QUOTES,
+                                            'UTF-8'
+                                        ) ?>
+                                    </span>
+
+                                </div>
+
+                                <div class="info-row">
+
+                                    <span class="info-label">
+                                        Hours
+                                    </span>
+
+                                    <span class="info-value">
+                                        <?= htmlspecialchars(
+                                            $origSlot['duration_hrs'] ?? '',
+                                            ENT_QUOTES,
+                                            'UTF-8'
+                                        ) ?>
+                                    </span>
+
+                                </div>
+
+                            </div>
+
+                        </div>
+
+
+                        <div class="col-md-3">
+
+                            <div class="info-card">
+
+                                <div class="info-row">
+
+                                    <span class="info-label">
+                                        Lecturer
+                                    </span>
+
+                                    <span class="info-value">
+                                        <?= htmlspecialchars(
+                                            $origLec ?? '',
+                                            ENT_QUOTES,
+                                            'UTF-8'
+                                        ) ?>
+                                    </span>
+
+                                </div>
+
+                                <div class="info-row">
+
+                                    <span class="info-label">
+                                        Type
+                                    </span>
+
+                                    <span class="info-value">
+                                        <?= htmlspecialchars(
+                                            $schedule['class_type'],
+                                            ENT_QUOTES,
+                                            'UTF-8'
+                                        ) ?>
+                                    </span>
+
+                                </div>
+
+                                <?php if ($origRoom): ?>
+
+                                    <div class="info-row">
+
+                                        <span class="info-label">
+                                            Room
+                                        </span>
+
+                                        <span class="info-value">
+                                            <?= htmlspecialchars(
+                                                $origRoom,
+                                                ENT_QUOTES,
+                                                'UTF-8'
+                                            ) ?>
+                                        </span>
+
+                                    </div>
+
+                                <?php endif; ?>
+
+                            </div>
+
+                        </div>
+
+                        <!-- Lecturer Details in Reschedule Mode -->
+                        <div class="col-12 mt-3">
+                            <div class="form-section-title mb-2">
+                                <i class="fas fa-user-tie me-2"></i>
+                                Lecturer Details &amp; Workload
+                            </div>
+                            <div id="lecturerDetailsCard" class="border rounded shadow-sm" style="background:#f8fafc;border-color:#e2e8f0;border-radius:10px;overflow:hidden;">
+                                <div id="lecturerDetailsPlaceholder" class="p-3 text-muted">
+                                    <i class="fas fa-spinner fa-spin me-2"></i>Loading lecturer details...
+                                </div>
+                                <div id="lecturerDetailsContent" style="display:none;"></div>
+                            </div>
+                        </div>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+        <?php endif; ?>
+
+
+        <!-- =====================================================
+             MAIN FORM
+        ====================================================== -->
+
+        <div class="card">
+
+            <div class="card-header-bcas">
+
+                <h5>
+
+                    <i class="fas fa-<?=
+                        $mode === 'reschedule'
+                            ? 'exchange-alt'
+                            : 'calendar-plus'
+                    ?> me-2"></i>
+
+                    <?= $mode === 'reschedule'
+                        ? 'Select New Date & Time'
+                        : 'Schedule Details'
+                    ?>
+
+                </h5>
+
+            </div>
+
+
+            <div class="card-body p-4">
+
+                <form
+                    method="POST"
+                    id="scheduleForm"
+                >
+
+                    <!-- CSRF -->
+                    <input
+                        type="hidden"
+                        name="csrf_token"
+                        value="<?= htmlspecialchars(
+                            csrfToken(),
+                            ENT_QUOTES,
+                            'UTF-8'
+                        ) ?>"
+                    >
+
+
+                    <!-- FORM ACTION -->
+                    <input
+                        type="hidden"
+                        name="form_action"
+                        value="<?= $mode === 'add'
+                            ? 'add'
+                            : ($mode === 'edit'
+                                ? 'edit'
+                                : 'reschedule')
+                        ?>"
+                    >
+
+
+                    <?php if ($schedule): ?>
+
+                        <input
+                            type="hidden"
+                            name="schedule_id"
+                            value="<?= (int)$schedule['id'] ?>"
+                        >
+
+                        <?php if ($mode === 'reschedule'): ?>
+
+                            <input
+                                type="hidden"
+                                name="lecturer_id"
+                                value="<?= (int)$schedule['lecturer_id'] ?>"
+                            >
+
+                            <input
+                                type="hidden"
+                                name="classroom_id"
+                                value="<?= (int)$schedule['classroom_id'] ?>"
+                            >
+
+                        <?php endif; ?>
+
+                    <?php endif; ?>
+
+
+                    <div class="row g-4">
+
+
+                        <!-- =================================================
+                             DATE / TIME
+                        ================================================== -->
+
+                        <div class="col-12">
+
+                            <div class="form-section-title">
+
+                                <i class="fas fa-calendar me-2"></i>
+
+                                Date & Time
+
+                            </div>
+
+                        </div>
+
+
+                        <!-- DATE -->
+
+                        <div class="col-md-4">
+
+                            <label class="form-label">
+
+                                Schedule Date
+
+                                <span class="text-danger">
+                                    *
+                                </span>
+
+                            </label>
+
+                            <input
+                                type="date"
+                                class="form-control"
+                                id="scheduleDate"
+                                name="schedule_date"
+                                value="<?= htmlspecialchars(
+                                    $schedule['schedule_date'] ?? $_GET['prefill_date'] ?? '',
+                                    ENT_QUOTES,
+                                    'UTF-8'
+                                ) ?>"
+                                onchange="fillDayName('scheduleDate','dayName'); triggerConflictCheck(); if(typeof onScheduleDateChanged === 'function') onScheduleDateChanged();"
+                                required
+                            >
+
+                        </div>
+
+
+                        <!-- DAY -->
+
+                        <div class="col-md-2">
+
+                            <label class="form-label">
+                                Day
+                            </label>
+
+                            <?php
+                            $initDayName = '';
+                            if (!empty($schedule['day_name'])) {
+                                $initDayName = $schedule['day_name'];
+                            } elseif (!empty($_GET['prefill_date'])) {
+                                try {
+                                    $dt = new DateTime($_GET['prefill_date']);
+                                    $initDayName = $dt->format('l');
+                                } catch (Exception $e) {}
+                            }
+                            ?>
+                            <input
+                                type="text"
+                                class="form-control"
+                                id="dayName"
+                                name="day_name"
+                                readonly
+                                value="<?= htmlspecialchars(
+                                    $initDayName,
+                                    ENT_QUOTES,
+                                    'UTF-8'
+                                ) ?>"
+                                style="background:#f7fafc;"
+                            >
+
+                        </div>
+
+
+                        <!-- WEEK -->
+
+                        <div class="col-md-2">
+
+                            <label class="form-label">
+                                Week #
+                            </label>
+
+                            <?php
+                            $initWeekNum = '';
+                            if ($schedule) {
+                                $initWeekNum = weekOfMonth($schedule['schedule_date']);
+                            } elseif (!empty($_GET['prefill_date'])) {
+                                $initWeekNum = weekOfMonth($_GET['prefill_date']);
+                            }
+                            ?>
+                            <input
+                                type="number"
+                                class="form-control"
+                                id="weekNumberDisplay"
+                                readonly
+                                value="<?= $initWeekNum ?>"
+                                style="background:#f7fafc;"
+                            >
+
+                        </div>
+
+
+                        <!-- TIME SLOTS (multi-checkbox) -->
+
+                        <div class="col-12">
+
+                            <label class="form-label">
+                                Time Slots
+                                <span class="text-danger">*</span>
+                                <small class="text-muted ms-2">Select one or more consecutive slots</small>
+                            </label>
+
+                            <div id="timeSlotsContainer"
+                                 style="display:flex;flex-wrap:wrap;gap:10px;padding:12px 14px;background:#f7fafc;border:1px solid #e2e8f0;border-radius:8px;">
+
+                                <?php foreach ($timeSlots as $sl): ?>
+
+                                    <?php $isChecked = in_array($sl['id'], $selectedSlotIds); ?>
+
+                                    <label class="timeslot-checkbox-label <?= $isChecked ? 'selected' : '' ?>"
+                                           id="label_slot_<?= (int)$sl['id'] ?>"
+                                           style="display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:6px;border:2px solid <?= $isChecked ? '#1a365d' : '#e2e8f0' ?>;background:<?= $isChecked ? '#ebf8ff' : '#fff' ?>;cursor:pointer;transition:all .15s;font-size:13px;user-select:none;">
+
+                                        <input
+                                            type="checkbox"
+                                            name="time_slot_ids[]"
+                                            value="<?= (int)$sl['id'] ?>"
+                                            class="slot-checkbox"
+                                            data-hrs="<?= (float)$sl['duration_hrs'] ?>"
+                                            <?= $isChecked ? 'checked' : '' ?>
+                                            onchange="onSlotCheckboxChange()"
+                                            style="accent-color:#1a365d;width:16px;height:16px;"
+                                        >
+
+                                        <span>
+                                            <strong style="color:#1a365d;"><?= htmlspecialchars($sl['label'], ENT_QUOTES, 'UTF-8') ?></strong>
+                                            <span class="ms-1 badge" style="background:#e2e8f0;color:#4a5568;font-size:11px;">
+                                                <?= number_format((float)$sl['duration_hrs'], 1) ?>hr
+                                            </span>
+                                        </span>
+
+                                    </label>
+
+                                <?php endforeach; ?>
+
+                            </div>
+
+                            <!-- Total Hours Display -->
+                            <div id="totalHoursDisplay" class="mt-2"
+                                 style="display:flex;align-items:center;gap:10px;">
+                                <span style="font-size:13px;color:#718096;">Total Hours:</span>
+                                <span id="totalHoursValue"
+                                      style="font-size:18px;font-weight:800;color:#2b6cb0;min-width:40px;">
+                                    <?php
+                                    $initHrs = 0;
+                                    foreach ($timeSlots as $sl) {
+                                        if (in_array($sl['id'], $selectedSlotIds)) {
+                                            $initHrs += (float)$sl['duration_hrs'];
+                                        }
+                                    }
+                                    echo number_format($initHrs, 1);
+                                    ?>
+                                </span>
+                                <span style="font-size:13px;color:#718096;">hrs</span>
+                            </div>
+
+                            <!-- Validation hint -->
+                            <div id="slotValidationMsg" class="text-danger mt-1" style="font-size:12px;display:none;">
+                                Please select at least one time slot.
+                            </div>
+
+                        </div>
+
+
+                        <!-- =================================================
+                             LECTURER / SUBJECT
+                        ================================================== -->
+
+                        <!-- =================================================
+                             LECTURER DETAILS SECTION
+                        ================================================== -->
+
+                        <?php if ($mode !== 'reschedule'): ?>
+
+                            <div class="col-12">
+                                <div class="form-section-title d-flex justify-content-between align-items-center flex-wrap gap-2">
+                                    <span>
+                                        <i class="fas fa-user-tie me-2"></i>
+                                        Lecturer Details
+                                    </span>
+                                    <div class="d-flex align-items-center gap-2">
+                                        <span id="lecWorkloadKpiBadge" class="badge" style="display:none;font-weight:600;font-size:12px;"></span>
+                                        <button type="button" class="btn btn-outline-primary btn-sm rounded-pill" id="btnToggleHierarchy" onclick="toggleHierarchyDrawer()">
+                                            <i class="fas fa-sitemap me-1"></i> View Department Hierarchy List
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- LECTURER SELECT (GROUPED BY DEPARTMENT & HIERARCHY) -->
+                            <div class="col-md-6">
+                                <label class="form-label">
+                                    Lecturer
+                                    <span class="text-danger">*</span>
+                                    <small class="text-muted ms-1">(Ordered by Department &amp; Academic Hierarchy)</small>
+                                </label>
+
+                                <select
+                                    class="form-select"
+                                    id="lecturerId"
+                                    name="lecturer_id"
+                                    onchange="loadFullLecturerDetails(this.value); triggerConflictCheck();"
+                                    required
+                                >
+                                    <option value="">Select Lecturer (by Department &amp; Hierarchy)</option>
+                                    <?php foreach ($deptLecturers as $dName => $lecs): ?>
+                                        <optgroup label="<?= $dName === 'No Department' ? '📁 No Department (Unassigned)' : '🏢 Department of ' . htmlspecialchars($dName) ?>">
+                                            <?php foreach ($lecs as $lec): 
+                                                $rank = designationRank($lec['designation'] ?? '');
+                                                $rankPrefix = ($rank === 1 ? '👑 HOD: ' : ($rank === 2 ? '⭐ Deputy HOD: ' : ($rank <= 4 ? '🎖️ ' : '')));
+                                                $desig = !empty($lec['designation']) ? ' [' . $lec['designation'] . ']' : '';
+                                                $typeTag = $lec['lecturer_type'] === 'Internal' ? '🏛️ Internal' : '✈️ Visiting';
+                                            ?>
+                                                <option
+                                                    value="<?= (int)$lec['id'] ?>"
+                                                    data-dept="<?= htmlspecialchars($dName, ENT_QUOTES, 'UTF-8') ?>"
+                                                    <?= ($schedule && $schedule['lecturer_id'] == $lec['id']) ? 'selected' : '' ?>
+                                                >
+                                                    <?= $rankPrefix . htmlspecialchars($lec['name']) ?> — <?= htmlspecialchars($lec['lecturer_id']) ?><?= $desig ?> [<?= $typeTag ?>]
+                                                </option>
+                                            <?php endforeach; ?>
+                                        </optgroup>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+
+                            <!-- CO-LECTURER (Optional, GROUPED BY DEPARTMENT & HIERARCHY) -->
+                            <div class="col-md-6">
+                                <label class="form-label">
+                                    <i class="fas fa-user-plus me-1 text-info"></i>
+                                    Co-Lecturer
+                                    <small class="text-muted ms-1">(Optional — for shared modules)</small>
+                                </label>
+
+                                <select class="form-select" id="coLecturerId" name="co_lecturer_id" onchange="onCoLecturerChange(this.value);">
+                                    <option value="">— None —</option>
+                                    <?php foreach ($deptLecturers as $dName => $lecs): ?>
+                                        <optgroup label="<?= $dName === 'No Department' ? '📁 No Department (Unassigned)' : '🏢 Department of ' . htmlspecialchars($dName) ?>">
+                                            <?php foreach ($lecs as $lec2): 
+                                                $rank = designationRank($lec2['designation'] ?? '');
+                                                $rankPrefix = ($rank === 1 ? '👑 HOD: ' : ($rank === 2 ? '⭐ Deputy HOD: ' : ($rank <= 4 ? '🎖️ ' : '')));
+                                                $desig = !empty($lec2['designation']) ? ' [' . $lec2['designation'] . ']' : '';
+                                                $typeTag = $lec2['lecturer_type'] === 'Internal' ? '🏛️ Internal' : '✈️ Visiting';
+                                            ?>
+                                                <option
+                                                    value="<?= (int)$lec2['id'] ?>"
+                                                    <?= ($schedule && ($schedule['co_lecturer_id'] ?? null) == $lec2['id']) ? 'selected' : '' ?>
+                                                >
+                                                    <?= $rankPrefix . htmlspecialchars($lec2['name']) ?> — <?= htmlspecialchars($lec2['lecturer_id']) ?><?= $desig ?> [<?= $typeTag ?>]
+                                                </option>
+                                            <?php endforeach; ?>
+                                        </optgroup>
+                                    <?php endforeach; ?>
+                                </select>
+
+                                <small class="text-muted">
+                                    Shown as <em>Lecturer / Co-Lecturer</em> in the schedule list &amp; reports.
+                                </small>
+                            </div>
+
+                            <!-- SEPARATE DEPARTMENT HIERARCHY LECTURER LIST DRAWER -->
+                            <div class="col-12" id="departmentHierarchyDrawer" style="display:none;">
+                                <div class="card border shadow-sm" style="border-color:#cbd5e1;border-radius:10px;background:#f8fafc;">
+                                    <div class="card-header bg-white py-3 border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
+                                        <div>
+                                            <h6 class="mb-0 fw-bold text-dark"><i class="fas fa-sitemap text-primary me-2"></i>Department-Wise Academic Hierarchy List</h6>
+                                            <small class="text-muted">Academic staff structured hierarchically (HOD &rarr; Coordinators &rarr; Lecturers &rarr; Visiting). Click "Select" to assign directly.</small>
+                                        </div>
+                                        <div style="min-width: 260px;">
+                                            <div class="input-group input-group-sm">
+                                                <span class="input-group-text bg-light"><i class="fas fa-search"></i></span>
+                                                <input type="text" class="form-control" id="searchHierarchyInput" placeholder="Quick search staff or role..." oninput="filterHierarchyTable(this.value)">
+                                                <button type="button" class="btn btn-outline-secondary" onclick="document.getElementById('searchHierarchyInput').value=''; filterHierarchyTable('');"><i class="fas fa-times"></i></button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="card-body p-3" style="max-height: 480px; overflow-y: auto;">
+                                        <div class="row g-3">
+                                            <?php foreach ($deptLecturers as $dName => $lecs): 
+                                                $dClr = function_exists('getDepartmentColor') ? getDepartmentColor($dName) : [
+                                                    'hdr' => '#1e3a8a', 'row' => '#eff6ff', 'badge' => '#2563eb', 'border' => '#93c5fd'
+                                                ];
+                                            ?>
+                                                <div class="col-12 hierarchy-dept-block">
+                                                    <div class="border rounded overflow-hidden" style="border-color:<?= $dClr['border'] ?> !important;background:#ffffff;">
+                                                        <!-- Department Header Bar -->
+                                                        <div class="px-3 py-2 d-flex justify-content-between align-items-center" style="background:<?= $dClr['row'] ?>;border-bottom:1px solid <?= $dClr['border'] ?>;">
+                                                            <div class="fw-bold" style="color:<?= $dClr['hdr'] ?>;font-size:13.5px;">
+                                                                <i class="<?= $dName === 'No Department' ? 'fas fa-user-tag' : 'fas fa-building' ?> me-1"></i> <?= $dName === 'No Department' ? 'No Department (Unassigned)' : 'Department of ' . htmlspecialchars($dName) ?>
+                                                            </div>
+                                                            <span class="badge" style="background:<?= $dClr['hdr'] ?>;color:#ffffff;font-size:11px;">
+                                                                <?= count($lecs) ?> Lecturer<?= count($lecs) !== 1 ? 's' : '' ?>
+                                                            </span>
+                                                        </div>
+                                                        <!-- Hierarchical Staff Table -->
+                                                        <div class="table-responsive mb-0">
+                                                            <table class="table table-hover table-sm align-middle mb-0" style="font-size:12.5px;">
+                                                                <thead style="background:#f1f5f9;font-size:11px;text-transform:uppercase;color:#475569;">
+                                                                    <tr>
+                                                                        <th style="width: 24%;">Hierarchy / Role</th>
+                                                                        <th style="width: 32%;">Lecturer Name</th>
+                                                                        <th style="width: 14%;">Code</th>
+                                                                        <th style="width: 12%;">Type</th>
+                                                                        <th style="width: 10%;">Norm</th>
+                                                                        <th style="width: 8%;" class="text-end">Action</th>
+                                                                    </tr>
+                                                                </thead>
+                                                                <tbody>
+                                                                    <?php foreach ($lecs as $lec): 
+                                                                        $rank = designationRank($lec['designation'] ?? '');
+                                                                        $isInternal = ($lec['lecturer_type'] ?? 'Internal') === 'Internal';
+                                                                        $desigText = !empty($lec['designation']) ? $lec['designation'] : 'Lecturer';
+                                                                        $searchBlob = strtolower($dName . ' ' . $lec['name'] . ' ' . $lec['lecturer_id'] . ' ' . $desigText . ' ' . $lec['lecturer_type']);
+                                                                        
+                                                                        // Rank badge styling
+                                                                        if ($rank === 1) {
+                                                                            $roleBadge = '<span class="badge" style="background:#b45309;color:#fff;"><i class="fas fa-crown me-1"></i>Head of Dept (HOD)</span>';
+                                                                        } elseif ($rank === 2) {
+                                                                            $roleBadge = '<span class="badge" style="background:#7e22ce;color:#fff;"><i class="fas fa-star me-1"></i>Deputy HOD</span>';
+                                                                        } elseif ($rank === 3) {
+                                                                            $roleBadge = '<span class="badge" style="background:#1d4ed8;color:#fff;"><i class="fas fa-graduation-cap me-1"></i>Professor</span>';
+                                                                        } elseif ($rank === 4 || $rank === 6) {
+                                                                            $roleBadge = '<span class="badge" style="background:#0f766e;color:#fff;"><i class="fas fa-tasks me-1"></i>Coordinator</span>';
+                                                                        } elseif ($rank === 5) {
+                                                                            $roleBadge = '<span class="badge" style="background:#2563eb;color:#fff;">Lecturer</span>';
+                                                                        } elseif ($rank === 7 || $rank === 8) {
+                                                                            $roleBadge = '<span class="badge bg-secondary text-white">Assistant Lecturer</span>';
+                                                                        } else {
+                                                                            $roleBadge = '<span class="badge bg-light text-dark border">Visiting Lecturer</span>';
+                                                                        }
+                                                                    ?>
+                                                                        <tr class="hierarchy-lec-row" data-search="<?= htmlspecialchars($searchBlob, ENT_QUOTES, 'UTF-8') ?>">
+                                                                            <td><?= $roleBadge ?></td>
+                                                                            <td>
+                                                                                <strong class="text-dark"><?= htmlspecialchars($lec['name']) ?></strong>
+                                                                                <?php if (!empty($lec['designation']) && $rank > 2): ?>
+                                                                                    <div class="text-muted" style="font-size:11px;"><?= htmlspecialchars($lec['designation']) ?></div>
+                                                                                <?php endif; ?>
+                                                                            </td>
+                                                                            <td><span class="badge bg-dark" style="font-family:monospace;font-size:11px;"><?= htmlspecialchars($lec['lecturer_id']) ?></span></td>
+                                                                            <td>
+                                                                                <span class="badge <?= $isInternal ? 'bg-success' : 'bg-warning text-dark' ?>" style="font-size:10.5px;">
+                                                                                    <?= $isInternal ? '🏛️ Internal' : '✈️ Visiting' ?>
+                                                                                </span>
+                                                                            </td>
+                                                                            <td>
+                                                                                <span class="fw-semibold text-secondary" style="font-size:11.5px;">
+                                                                                    <?= $isInternal ? number_format((float)($lec['norm_hours'] ?: lecturerNormHours($desigText)), 0) . 'h' : '—' ?>
+                                                                                </span>
+                                                                            </td>
+                                                                            <td class="text-end">
+                                                                                <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 rounded-pill" style="font-size:11.5px;" onclick="selectLecturerFromHierarchy(<?= (int)$lec['id'] ?>)">
+                                                                                    <i class="fas fa-check me-1"></i>Select
+                                                                                </button>
+                                                                            </td>
+                                                                        </tr>
+                                                                    <?php endforeach; ?>
+                                                                </tbody>
+                                                            </table>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    </div>
+                                    <div class="card-footer bg-light py-2 text-end">
+                                        <button type="button" class="btn btn-sm btn-secondary" onclick="toggleHierarchyDrawer()"><i class="fas fa-times me-1"></i>Close List</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- LIVE LECTURER DETAILS CARD -->
+                            <div class="col-12" id="lecturerDetailsWrapper">
+                                <div id="lecturerDetailsCard" class="border rounded shadow-sm" style="background:#f8fafc;border-color:#e2e8f0;border-radius:10px;overflow:hidden;transition:all 0.2s ease;">
+                                    <div id="lecturerDetailsPlaceholder" class="p-3 text-muted">
+                                        <div class="d-flex align-items-center gap-3">
+                                            <div style="width:42px;height:42px;border-radius:50%;background:#e2e8f0;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:18px;">
+                                                <i class="fas fa-id-card"></i>
+                                            </div>
+                                            <div>
+                                                <div class="fw-semibold text-dark" style="font-size:13.5px;">No Lecturer Selected</div>
+                                                <div style="font-size:12px;">Choose a lecturer above to load their department, designation, monthly workload, and norm hours.</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div id="lecturerDetailsContent" style="display:none;"></div>
+                                </div>
+                                <div id="coLecturerPreviewWrapper" class="mt-2" style="display:none;"></div>
+                            </div>
+
+                            <!-- =================================================
+                                 SUBJECT & CLASSROOM DETAILS
+                            ================================================== -->
+                            <div class="col-12 mt-4">
+                                <div class="form-section-title">
+                                    <i class="fas fa-book-open me-2"></i>
+                                    Subject &amp; Classroom Details
+                                </div>
+                            </div>
+
+
+                            <!-- SUBJECT -->
+
+                            <div class="col-md-6">
+
+                                <label class="form-label">
+                                    Subject / Module
+                                    <small class="text-muted ms-1">(type a new name to save it automatically)</small>
+                                </label>
+
+                                <?php
+                                $initSubjectLabel = '';
+                                if (!empty($schedule['subject_id'])) {
+                                    foreach ($subjects as $sub) {
+                                        if ($sub['id'] == $schedule['subject_id']) {
+                                            $initSubjectLabel = $sub['subject_code'] . ' - ' . $sub['subject_name'];
+                                            break;
+                                        }
+                                    }
+                                }
+                                ?>
+
+                                <!-- Hidden: matched existing subject ID -->
+                                <input type="hidden" name="subject_id" id="subjectId" value="<?= (int)($schedule['subject_id'] ?? 0) ?>">
+                                <!-- Hidden: new subject name (populated when no match found) -->
+                                <input type="hidden" name="new_subject_name" id="newSubjectName" value="">
+                                <input type="hidden" name="new_subject_code" id="newSubjectCode" value="">
+
+                                <input
+                                    list="subjectsList"
+                                    id="subjectSearch"
+                                    class="form-control"
+                                    placeholder="Search existing or type new subject / module name"
+                                    value="<?= htmlspecialchars($initSubjectLabel, ENT_QUOTES, 'UTF-8') ?>"
+                                    autocomplete="off"
+                                >
+
+                                <datalist id="subjectsList">
+
+                                    <?php foreach ($subjects as $sub):
+                                        $label = $sub['subject_code'] . ' - ' . $sub['subject_name'];
+                                    ?>
+
+                                        <option value="<?= htmlspecialchars($label, ENT_QUOTES, 'UTF-8') ?>" data-id="<?= (int)$sub['id'] ?>"></option>
+
+                                    <?php endforeach; ?>
+
+                                </datalist>
+
+                                <div id="newSubjectHint" class="mt-1" style="font-size:12px;display:none;">
+                                    <span class="badge bg-info text-dark"><i class="fas fa-plus me-1"></i>New subject will be saved: <span id="newSubjectPreview"></span></span>
+                                </div>
+
+                            </div>
+
+
+                            <!-- CLASS TYPE -->
+
+                            <div class="col-md-4">
+
+                                <label class="form-label">
+
+                                    Class Type
+
+                                    <span class="text-danger">
+                                        *
+                                    </span>
+
+                                </label>
+
+                                <select
+                                    class="form-select"
+                                    name="class_type"
+                                    required
+                                >
+
+                                    <?php foreach (
+                                        ['Physical', 'Hybrid', 'Online']
+                                        as $ct
+                                    ): ?>
+
+                                        <option
+                                            value="<?= htmlspecialchars(
+                                                $ct,
+                                                ENT_QUOTES,
+                                                'UTF-8'
+                                            ) ?>"
+                                            <?= (
+                                                $schedule &&
+                                                $schedule['class_type'] === $ct
+                                            )
+                                                ? 'selected'
+                                                : ''
+                                            ?>
+                                        >
+                                            <?= htmlspecialchars(
+                                                $ct,
+                                                ENT_QUOTES,
+                                                'UTF-8'
+                                            ) ?>
+                                        </option>
+
+                                    <?php endforeach; ?>
+
+                                </select>
+
+                            </div>
+
+
+                            <!-- CLASSROOM -->
+
+                            <div class="col-md-4">
+
+                                <label class="form-label">
+
+                                    Classroom
+
+                                    <span class="text-danger" id="classroomRequiredStar">
+                                        *
+                                    </span>
+                                    <span id="classroomOnlineHint" class="badge bg-info text-dark ms-1"
+                                          style="font-size:11px;display:none;">
+                                        Optional for Online
+                                    </span>
+
+                                </label>
+
+                                <select
+                                    class="form-select"
+                                    id="classroomId"
+                                    name="classroom_id"
+                                    onchange="triggerConflictCheck();"
+                                >
+
+                                    <option value="">
+                                        Select Classroom
+                                    </option>
+
+                                    <?php foreach ($classrooms as $room): ?>
+
+                                         <option
+                                             value="<?= (int)$room['id'] ?>"
+                                             <?= (
+                                                 ($schedule && $schedule['classroom_id'] == $room['id']) ||
+                                                 ($mode === 'add' && isset($_GET['prefill_room']) && $_GET['prefill_room'] == $room['id'])
+                                             )
+                                                 ? 'selected'
+                                                 : ''
+                                             ?>
+                                         >
+                                             <?= htmlspecialchars(
+                                                 $room['name'],
+                                                 ENT_QUOTES,
+                                                 'UTF-8'
+                                             ) ?>
+                                         </option>
+
+                                     <?php endforeach; ?>
+
+                                </select>
+
+                            </div>
+
+
+                            <!-- STATUS -->
+
+                            <div class="col-md-4">
+
+                                <label class="form-label">
+                                    Status
+                                </label>
+
+                                <select
+                                    class="form-select"
+                                    name="status"
+                                >
+
+                                    <?php foreach (
+                                        [
+                                            'Scheduled',
+                                            'Completed',
+                                            'Cancelled',
+                                            'Rescheduled'
+                                        ] as $st
+                                    ): ?>
+
+                                        <option
+                                            value="<?= htmlspecialchars(
+                                                $st,
+                                                ENT_QUOTES,
+                                                'UTF-8'
+                                            ) ?>"
+                                            <?= (
+                                                $schedule &&
+                                                $schedule['status'] === $st
+                                            )
+                                                ? 'selected'
+                                                : (
+                                                    $st === 'Scheduled'
+                                                        ? 'selected'
+                                                        : ''
+                                                )
+                                            ?>
+                                        >
+
+                                            <?= htmlspecialchars(
+                                                $st,
+                                                ENT_QUOTES,
+                                                'UTF-8'
+                                            ) ?>
+
+                                        </option>
+
+                                    <?php endforeach; ?>
+
+                                </select>
+
+                            </div>
+
+                        <?php endif; ?>
+
+
+                        <!-- =================================================
+                             RECURRENCE OPTIONS (ADD / EDIT MODE)
+                        ================================================== -->
+                        <?php if ($mode === 'add' || $mode === 'edit'): ?>
+                            <div class="col-12" id="recurrenceSection">
+                                <div class="form-section-title">
+                                    <i class="fas fa-calendar-week me-2"></i>
+                                    Schedule Duration
+                                </div>
+                                <div class="p-3 border rounded" style="background:#f7fafc;border-color:#e2e8f0;border-radius:8px;">
+
+                                    <div class="alert alert-info py-2 mb-3" style="font-size:13px;">
+                                        <i class="fas fa-info-circle me-1"></i>
+                                        <strong><?= $mode === 'edit' ? 'Edit Mode:' : 'Schedule Scope:' ?></strong>
+                                        <?= $mode === 'edit'
+                                            ? 'This date is updated by default. Choose multiple weeks only when you want to apply this schedule to additional dates.'
+                                            : 'This date is selected by default. Choose multiple weeks to repeat this schedule on additional dates.' ?>
+                                    </div>
+
+                                    <div class="d-flex gap-4 flex-wrap mb-3">
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="radio" id="singleDateOnly"
+                                               name="repeat_weekly" value="0" checked
+                                               onchange="toggleRecurrenceInput()">
+                                            <label class="form-check-label fw-600" for="singleDateOnly"
+                                               style="cursor:pointer;user-select:none;">
+                                                This date only
+                                            </label>
+                                        </div>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="radio" id="repeatWeekly"
+                                               name="repeat_weekly" value="1"
+                                               onchange="toggleRecurrenceInput()">
+                                            <label class="form-check-label fw-600" for="repeatWeekly"
+                                               style="cursor:pointer;user-select:none;">
+                                                Apply schedule to multiple weeks
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <!-- Recurrence details (shown when switch ON) -->
+                                    <div id="recurrenceDetails" style="display:none;">
+
+                                        <!-- Direction radio -->
+                                        <div class="mb-3">
+                                            <label class="form-label fw-600">Schedule Application Type</label>
+                                            <div class="d-flex gap-4 flex-wrap">
+                                                <div class="form-check">
+                                                    <input class="form-check-input" type="radio" name="apply_direction"
+                                                           id="dirFuture" value="future" checked
+                                                           onchange="onDirectionChange()">
+                                                    <label class="form-check-label" for="dirFuture">
+                                                        <i class="fas fa-arrow-right text-success me-1"></i>
+                                                        Future Dates Only
+                                                    </label>
+                                                </div>
+                                                <div class="form-check">
+                                                    <input class="form-check-input" type="radio" name="apply_direction"
+                                                           id="dirBoth" value="both"
+                                                           onchange="onDirectionChange()">
+                                                    <label class="form-check-label" for="dirBoth">
+                                                        <i class="fas fa-arrows-alt-h text-primary me-1"></i>
+                                                        Previous + Current + Future
+                                                    </label>
+                                                </div>
+                                                <div class="form-check">
+                                                    <input class="form-check-input" type="radio" name="apply_direction"
+                                                           id="dirPrev" value="prev"
+                                                           onchange="onDirectionChange()">
+                                                    <label class="form-check-label" for="dirPrev">
+                                                        <i class="fas fa-arrow-left text-warning me-1"></i>
+                                                        Previous Dates Only
+                                                    </label>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div class="row g-3">
+
+                                            <!-- Future weeks -->
+                                            <div class="col-md-3" id="futureWeeksCol">
+                                                <label class="form-label" for="futureWeeks">
+                                                    <i class="fas fa-arrow-right text-success me-1"></i>
+                                                    Future Weeks
+                                                </label>
+                                                <select class="form-select" id="futureWeeks" name="future_weeks"
+                                                        onchange="updateScheduleSummary()">
+                                                    <option value="0">-- Select --</option>
+                                                    <option value="1">1 week</option>
+                                                    <option value="2">2 weeks</option>
+                                                    <option value="3">3 weeks</option>
+                                                    <option value="4">4 weeks</option>
+                                                    <option value="6">6 weeks</option>
+                                                    <option value="8">8 weeks</option>
+                                                    <option value="10">10 weeks</option>
+                                                    <option value="12">12 weeks</option>
+                                                    <option value="16">16 weeks</option>
+                                                    <option value="20">20 weeks</option>
+                                                    <option value="24">24 weeks</option>
+                                                    <option value="52">52 weeks (1 year)</option>
+                                                </select>
+                                                <small class="text-muted">Copies created every 7 days forward.</small>
+                                            </div>
+
+                                            <!-- Previous weeks (hidden until 'both' or 'prev') -->
+                                            <div class="col-md-3" id="prevWeeksCol" style="display:none;">
+                                                <label class="form-label" for="previousWeeks">
+                                                    <i class="fas fa-arrow-left text-warning me-1"></i>
+                                                    Previous Weeks
+                                                </label>
+                                                <select class="form-select" id="previousWeeks" name="previous_weeks"
+                                                        onchange="updateScheduleSummary()">
+                                                    <option value="0">-- Select --</option>
+                                                    <option value="1">1 week</option>
+                                                    <option value="2">2 weeks</option>
+                                                    <option value="3">3 weeks</option>
+                                                    <option value="4">4 weeks</option>
+                                                    <option value="6">6 weeks</option>
+                                                    <option value="8">8 weeks</option>
+                                                    <option value="10">10 weeks</option>
+                                                    <option value="12">12 weeks</option>
+                                                    <option value="16">16 weeks</option>
+                                                    <option value="20">20 weeks</option>
+                                                    <option value="24">24 weeks</option>
+                                                    <option value="52">52 weeks (1 year)</option>
+                                                </select>
+                                                <small class="text-muted">Copies back-filled every 7 days backward.</small>
+                                            </div>
+
+
+
+                                            <!-- Live summary card -->
+                                            <div class="col-12" id="scheduleSummaryCard" style="display:none;">
+                                                <div class="alert mb-0" id="summaryAlert" style="font-size:13px;border-left:4px solid #2b6cb0;background:#ebf8ff;">
+                                                    <strong><i class="fas fa-calendar-check me-1"></i>Schedule Duration Summary</strong>
+                                                    <div class="mt-2" id="summaryBody"></div>
+                                                </div>
+                                            </div>
+
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        <?php endif; ?>
+
+
+                        <!-- =================================================
+                             RESCHEDULE REASON
+                        ================================================== -->
+
+                        <?php if ($mode === 'reschedule'): ?>
+
+                            <div class="col-12">
+
+                                <label class="form-label">
+                                    Reason for Reschedule
+                                </label>
+
+                                <textarea
+                                    class="form-control"
+                                    name="reschedule_reason"
+                                    rows="2"
+                                    placeholder="Optional: Enter reason for rescheduling..."
+                                ></textarea>
+
+                            </div>
+
+                        <?php endif; ?>
+
+
+                        <!-- =================================================
+                             NOTES
+                        ================================================== -->
+
+                        <div class="col-12">
+
+                            <label class="form-label">
+                                Notes
+                            </label>
+
+                            <textarea
+                                class="form-control"
+                                name="notes"
+                                rows="2"
+                                placeholder="Optional notes..."
+                            ><?= htmlspecialchars(
+                                $schedule['notes'] ?? '',
+                                ENT_QUOTES,
+                                'UTF-8'
+                            ) ?></textarea>
+
+                        </div>
+
+
+                        <!-- =================================================
+                             CONFLICT RESULT
+                        ================================================== -->
+
+                        <div class="col-12">
+
+                            <div id="conflictResult"></div>
+
+                        </div>
+
+
+                        <!-- =================================================
+                             BUTTONS
+                        ================================================== -->
+
+                        <div class="col-12 d-flex gap-3">
+
+                            <button
+                                type="submit"
+                                class="btn btn-bcas-primary px-5"
+                                id="submitBtn"
+                            >
+
+                                <i class="fas fa-save me-2"></i>
+
+                                <?= $mode === 'add'
+                                    ? 'Save Schedule'
+                                    : (
+                                        $mode === 'edit'
+                                            ? 'Update Schedule'
+                                            : 'Confirm Reschedule'
+                                    )
+                                ?>
+
+                            </button>
+
+
+                            <a
+                                href="schedules.php"
+                                class="btn btn-outline-secondary px-4"
+                            >
+
+                                <i class="fas fa-times me-2"></i>
+
+                                Cancel
+
+                            </a>
+
+                        </div>
+
+                    </div>
+
+                </form>
+
+            </div>
+
+        </div>
+
+    </div>
+
+</div>
+
+<!-- ================================================================
+     CONFIRMATION MODAL  (shown before multi-week schedule saves)
+================================================================ -->
+<div class="modal fade" id="confirmScheduleModal" tabindex="-1" aria-labelledby="confirmScheduleModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content">
+
+            <div class="modal-header" style="background:linear-gradient(135deg,#1a365d,#2b6cb0);color:#fff;">
+                <h5 class="modal-title" id="confirmScheduleModalLabel">
+                    <i class="fas fa-calendar-check me-2"></i>
+                    Confirm Schedule
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+
+            <div class="modal-body">
+                <p class="text-muted mb-3" style="font-size:13px;">
+                    Please review the schedule details below before saving.
+                    Dates that already have a schedule for the same lecturer and time slot will be automatically skipped.
+                </p>
+                <div id="confirmModalBody">
+                    <!-- Filled dynamically by buildConfirmModal() -->
+                </div>
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
+                    <i class="fas fa-times me-1"></i> Cancel
+                </button>
+                <button type="button" class="btn btn-bcas-primary px-4" id="confirmSaveBtn">
+                    <i class="fas fa-check me-1"></i> Confirm &amp; Save
+                </button>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+
+<?php
+
+// ============================================================
+// JavaScript values
+// IMPORTANT:
+// These are calculated BEFORE the heredoc.
+// This avoids PHP heredoc parsing errors.
+// ============================================================
+
+$jsLecturerId = $schedule
+    ? (int)$schedule['lecturer_id']
+    : 0;
+
+$jsClassroomId = $schedule
+    ? (int)$schedule['classroom_id']
+    : 0;
+
+$jsExcludeId = $schedule
+    ? (int)$schedule['id']
+    : 0;
+
+
+$subjectsJs = json_encode(array_map(function($s){
+    return [
+        'id' => (int)$s['id'],
+        'label' => $s['subject_code'] . ' - ' . $s['subject_name']
+    ];
+}, $subjects));
+
+
+// ============================================================
+// Extra JavaScript
+// ============================================================
+
+$extraJs = <<<JS
+<script>
+
+// ============================================================
+// Multi-slot checkbox handler
+// ============================================================
+
+// ============================================================
+// Schedule Duration / Recurrence JS
+// ============================================================
+
+function toggleRecurrenceInput() {
+    var sw = document.getElementById('repeatWeekly');
+    var details = document.getElementById('recurrenceDetails');
+    if (!sw || !details) return;
+    if (sw.checked) {
+        details.style.display = 'block';
+        onDirectionChange();
+    } else {
+        details.style.display = 'none';
+        var sc = document.getElementById('scheduleSummaryCard');
+        if (sc) sc.style.display = 'none';
+    }
+}
+
+function onDirectionChange() {
+    var dir = getDirection();
+    var futureCol = document.getElementById('futureWeeksCol');
+    var prevCol   = document.getElementById('prevWeeksCol');
+    if (!futureCol || !prevCol) return;
+
+    if (dir === 'future') {
+        futureCol.style.display = 'block';
+        prevCol.style.display   = 'none';
+        // Reset previous weeks to 0 so no back-copies are sent
+        var pw = document.getElementById('previousWeeks');
+        if (pw) pw.value = '0';
+    } else if (dir === 'prev') {
+        futureCol.style.display = 'none';
+        prevCol.style.display   = 'block';
+        var fw = document.getElementById('futureWeeks');
+        if (fw) fw.value = '0';
+    } else { // both
+        futureCol.style.display = 'block';
+        prevCol.style.display   = 'block';
+    }
+    updateScheduleSummary();
+}
+
+function getDirection() {
+    var radios = document.querySelectorAll('input[name="apply_direction"]');
+    for (var r of radios) { if (r.checked) return r.value; }
+    return 'future';
+}
+
+function updateScheduleSummary() {
+    var sc = document.getElementById('scheduleSummaryCard');
+    var sb = document.getElementById('summaryBody');
+    if (!sc || !sb) return;
+
+    var fw = parseInt(document.getElementById('futureWeeks').value  || 0, 10);
+    var pw = parseInt(document.getElementById('previousWeeks').value || 0, 10);
+    var dir = getDirection();
+
+    // Recalculate based on direction
+    if (dir === 'future') { pw = 0; }
+    if (dir === 'prev')   { fw = 0; }
+
+    var total = 1 + fw + pw;
+    if (fw === 0 && pw === 0) { sc.style.display = 'none'; return; }
+
+    var dateSel = document.getElementById('scheduleDate');
+    var baseDate = dateSel ? dateSel.value : '';
+    var baseDateStr = baseDate ? formatDateDisplay(baseDate) : 'selected date';
+
+    var lines = [];
+    lines.push('<span class="me-3"><i class="fas fa-calendar text-success me-1"></i><strong>Selected date:</strong> ' + baseDateStr + ' (this is always created)</span>');
+    if (pw > 0) {
+        var prevDate = baseDate ? offsetWeeks(baseDate, -pw) : '?';
+        lines.push('<span class="me-3"><i class="fas fa-arrow-left text-warning me-1"></i><strong>Previous:</strong> ' + pw + ' week' + (pw>1?'s':'') + ' back (from ' + formatDateDisplay(prevDate) + ')</span>');
+    }
+    if (fw > 0) {
+        var futDate = baseDate ? offsetWeeks(baseDate, fw) : '?';
+        lines.push('<span class="me-3"><i class="fas fa-arrow-right text-success me-1"></i><strong>Future:</strong> ' + fw + ' week' + (fw>1?'s':'') + ' ahead (until ' + formatDateDisplay(futDate) + ')</span>');
+    }
+    lines.push('<hr class="my-1">');
+    lines.push('<strong><i class="fas fa-info-circle me-1"></i>Total dates that will be affected: ' + total + '</strong> (existing schedules for the same lecturer &amp; slot will be skipped)');
+
+    sb.innerHTML = lines.join('<br>');
+    sc.style.display = 'block';
+}
+
+function offsetWeeks(dateStr, weeks) {
+    var d = new Date(dateStr);
+    d.setDate(d.getDate() + weeks * 7);
+    return d.toISOString().slice(0, 10);
+}
+
+function formatDateDisplay(dateStr) {
+    if (!dateStr) return '';
+    var d = new Date(dateStr);
+    if (isNaN(d)) return dateStr;
+    return d.toLocaleDateString('en-GB', {day:'2-digit', month:'short', year:'numeric', weekday:'short'});
+}
+
+function onSlotCheckboxChange() {
+
+    const checkboxes = document.querySelectorAll('.slot-checkbox');
+    let total = 0;
+    let anyChecked = false;
+
+    checkboxes.forEach(function(cb) {
+        const label = document.getElementById('label_slot_' + cb.value);
+        if (cb.checked) {
+            total += parseFloat(cb.dataset.hrs) || 0;
+            anyChecked = true;
+            if (label) {
+                label.style.border = '2px solid #1a365d';
+                label.style.background = '#ebf8ff';
+            }
+        } else {
+            if (label) {
+                label.style.border = '2px solid #e2e8f0';
+                label.style.background = '#fff';
+            }
+        }
+    });
+
+    // Update total hours display
+    const totalEl = document.getElementById('totalHoursValue');
+    if (totalEl) totalEl.textContent = total.toFixed(1);
+
+    // Validation hint
+    const hint = document.getElementById('slotValidationMsg');
+    if (hint) hint.style.display = anyChecked ? 'none' : 'block';
+
+    // Trigger conflict check whenever selection changes
+    triggerConflictCheck();
+}
+
+
+// ============================================================
+// Collect checked slot IDs
+// ============================================================
+
+function getCheckedSlotIds() {
+    const ids = [];
+    document.querySelectorAll('.slot-checkbox:checked').forEach(function(cb) {
+        ids.push(parseInt(cb.value));
+    });
+    return ids;
+}
+
+
+// ============================================================
+// Conflict check (multi-slot aware)
+// ============================================================
+
+function triggerConflictCheck() {
+
+    const lecturerElement  = document.getElementById('lecturerId');
+    const dateElement      = document.getElementById('scheduleDate');
+    const classroomElement = document.getElementById('classroomId');
+
+    const lecturerId =
+        lecturerElement
+            ? lecturerElement.value
+            : '$jsLecturerId';
+
+    const classroomId =
+        classroomElement
+            ? classroomElement.value
+            : '$jsClassroomId';
+
+    const scheduleDate =
+        dateElement
+            ? dateElement.value
+            : '';
+
+    const excludeId = '$jsExcludeId';
+
+    const slotIds = getCheckedSlotIds();
+
+    if (!dateElement) return;
+
+    if (!lecturerId || slotIds.length === 0 || !scheduleDate) {
+        const result = document.getElementById('conflictResult');
+        if (result) result.innerHTML = '';
+        return;
+    }
+
+    // Build params with time_slot_ids[]
+    const params = {
+        lecturer_id:   lecturerId,
+        classroom_id:  classroomId,
+        schedule_date: scheduleDate,
+        exclude_id:    excludeId,
+        'time_slot_ids[]': slotIds,  // will be serialized by checkConflict
+    };
+
+    // Use the existing checkConflict helper but pass slot IDs array manually
+    const url = BASE_URL + '/ajax/check_conflict.php';
+    const qs  = new URLSearchParams();
+    qs.set('lecturer_id',   lecturerId);
+    qs.set('classroom_id',  classroomId);
+    qs.set('schedule_date', scheduleDate);
+    qs.set('exclude_id',    excludeId);
+    slotIds.forEach(function(id) {
+        qs.append('time_slot_ids[]', id);
+    });
+
+    const resultEl = document.getElementById('conflictResult');
+    const submitBtn = document.getElementById('submitBtn');
+
+    fetch(url + '?' + qs.toString())
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            if (!resultEl) return;
+            if (data.conflict) {
+                resultEl.innerHTML =
+                    '<div class="alert alert-danger py-2"><i class="fas fa-exclamation-triangle me-2"></i>' +
+                    data.message + '</div>';
+                if (submitBtn) submitBtn.disabled = true;
+            } else {
+                resultEl.innerHTML =
+                    '<div class="alert alert-success py-2"><i class="fas fa-check-circle me-2"></i>No conflicts detected.</div>';
+                if (submitBtn) submitBtn.disabled = false;
+            }
+        })
+        .catch(function() {
+            if (resultEl) resultEl.innerHTML = '';
+            if (submitBtn) submitBtn.disabled = false;
+        });
+}
+
+
+// ============================================================
+// Comprehensive Lecturer Details & Monthly Workload Loader
+// ============================================================
+
+function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function applySubjectQuick(id, labelEncoded) {
+    const sSearch = document.getElementById('subjectSearch');
+    const sId = document.getElementById('subjectId');
+    if (sSearch && sId) {
+        sSearch.value = decodeURIComponent(labelEncoded);
+        sId.value = id;
+        const hint = document.getElementById('newSubjectHint');
+        if (hint) hint.style.display = 'none';
+        sSearch.focus();
+    }
+}
+
+function loadFullLecturerDetails(lecturerId) {
+    const cardContent = document.getElementById('lecturerDetailsContent');
+    const placeholder = document.getElementById('lecturerDetailsPlaceholder');
+    const kpiBadge    = document.getElementById('lecWorkloadKpiBadge');
+
+    if (!lecturerId) {
+        if (cardContent) cardContent.style.display = 'none';
+        if (placeholder) placeholder.style.display = 'block';
+        if (kpiBadge)    kpiBadge.style.display = 'none';
+        return;
+    }
+
+    const scheduleDate = document.getElementById('scheduleDate') ? document.getElementById('scheduleDate').value : '';
+    const excludeIdInput = document.querySelector('input[name="schedule_id"]');
+    const excludeId = excludeIdInput ? excludeIdInput.value : 0;
+
+    const url = BASE_URL + '/ajax/get_lecturer_details.php?lecturer_id=' + encodeURIComponent(lecturerId)
+              + '&schedule_date=' + encodeURIComponent(scheduleDate)
+              + '&exclude_id=' + encodeURIComponent(excludeId);
+
+    fetch(url)
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            if (!data.success) {
+                if (placeholder) {
+                    placeholder.innerHTML = '<div class="p-3 text-danger"><i class="fas fa-exclamation-circle me-1"></i>' + escapeHtml(data.message || 'Error loading lecturer details') + '</div>';
+                    placeholder.style.display = 'block';
+                }
+                if (cardContent) cardContent.style.display = 'none';
+                return;
+            }
+
+            const lec = data.lecturer;
+            const wl  = data.workload;
+            const deptClr = lec.dept_color || { hdr: '#1e3a8a', hdr_txt: '#ffffff', row: '#eff6ff', badge: '#2563eb', border: '#93c5fd' };
+            const isInternal = lec.lecturer_type === 'Internal';
+
+            // Top section badge update
+            if (kpiBadge) {
+                kpiBadge.className = 'badge ' + (wl.status === 'OK' ? 'bg-success text-white' : 'bg-warning text-dark');
+                kpiBadge.innerHTML = '<i class="fas fa-clock me-1"></i>' + wl.formatted_hours + ' / ' + wl.formatted_norm + ' hrs (' + wl.norm_percentage + '%)';
+                kpiBadge.style.display = 'inline-block';
+            }
+
+            // Recent modules pills
+            let subjectsHtml = '';
+            if (data.subjects && data.subjects.length > 0) {
+                subjectsHtml = '<div class="mt-3 pt-2 border-top d-flex align-items-center flex-wrap gap-2">'
+                    + '<span class="text-muted small fw-semibold"><i class="fas fa-history me-1 text-primary"></i>Recent Modules Handled:</span>';
+                data.subjects.forEach(function(s) {
+                    const label = (s.subject_code ? s.subject_code + ' - ' : '') + s.subject_name;
+                    subjectsHtml += '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 rounded-pill" style="font-size:11.5px;" onclick="applySubjectQuick(' + s.id + ', \'' + encodeURIComponent(label) + '\')" title="Click to fill module">'
+                        + (s.subject_code ? '<strong>[' + escapeHtml(s.subject_code) + ']</strong> ' : '') + escapeHtml(s.subject_name) + '</button>';
+                });
+                subjectsHtml += '<small class="text-muted ms-auto" style="font-size:10.5px;">(Click any module to autofill)</small></div>';
+            }
+
+            const progressBg = wl.norm_percentage >= 100 ? '#10b981' : (wl.norm_percentage >= 75 ? '#3b82f6' : '#f59e0b');
+            const gapText = wl.gap_hours >= 0 ? '+' + wl.formatted_gap + ' hrs surplus' : Math.abs(wl.gap_hours).toFixed(1) + ' hrs to meet norm';
+            const gapClass = wl.gap_hours >= 0 ? 'text-success' : 'text-danger';
+
+            cardContent.innerHTML =
+                '<div style="background:' + deptClr.row + ';border-bottom:1.5px solid ' + deptClr.border + ';padding:14px 18px;">' +
+                    '<div class="d-flex justify-content-between align-items-center flex-wrap gap-3">' +
+                        '<div class="d-flex align-items-center gap-3">' +
+                            '<div style="width:46px;height:46px;border-radius:50%;background:' + deptClr.hdr + ';color:#ffffff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px;box-shadow:0 3px 8px rgba(0,0,0,0.18);flex-shrink:0;">' +
+                                escapeHtml(lec.name.charAt(0).toUpperCase()) +
+                            '</div>' +
+                            '<div>' +
+                                '<div class="d-flex align-items-center gap-2 flex-wrap">' +
+                                    '<span class="fw-bold text-dark" style="font-size:15.5px;">' + escapeHtml(lec.name) + '</span>' +
+                                    '<span class="badge" style="background:#0f172a;color:#ffffff;font-size:11px;font-family:monospace;">' + escapeHtml(lec.staff_code) + '</span>' +
+                                    '<span class="badge" style="background:' + (isInternal ? '#059669' : '#d97706') + ';color:#ffffff;font-size:11px;">' +
+                                        (isInternal ? '🏛️ Internal' : '✈️ Visiting') +
+                                    '</span>' +
+                                    '<span class="badge bg-white text-secondary border" style="font-size:11px;font-weight:600;">' + escapeHtml(lec.designation) + '</span>' +
+                                '</div>' +
+                                '<div class="text-muted small mt-1 d-flex align-items-center gap-3 flex-wrap">' +
+                                    '<span><i class="fas fa-envelope me-1 text-secondary"></i>' + escapeHtml(lec.email) + '</span>' +
+                                    '<span><i class="fas fa-check-circle text-success me-1"></i>Active Staff</span>' +
+                                '</div>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="text-end">' +
+                            '<span class="badge shadow-sm" style="background:' + deptClr.hdr + ';color:' + (deptClr.hdr_txt || '#fff') + ';padding:7px 14px;font-size:12px;border-radius:20px;">' +
+                                '<i class="fas fa-building me-1"></i>' + escapeHtml(lec.department) +
+                            '</span>' +
+                        '</div>' +
+                    '</div>' +
+                '</div>' +
+
+                '<div class="p-3" style="background:#ffffff;">' +
+                    '<div class="row g-2 text-center">' +
+                        '<div class="col-6 col-md-3">' +
+                            '<div class="p-2 border rounded" style="background:#f8fafc;border-color:#e2e8f0;">' +
+                                '<div class="text-muted" style="font-size:11px;text-transform:uppercase;font-weight:700;letter-spacing:0.5px;">Monthly Norm</div>' +
+                                '<div class="fw-bold text-dark" style="font-size:17px;margin-top:2px;">' + (isInternal ? wl.formatted_norm + ' <span style="font-size:12px;font-weight:normal;">hrs</span>' : 'Hourly') + '</div>' +
+                                '<div class="text-muted" style="font-size:10.5px;">' + (isInternal ? escapeHtml(lec.designation) : 'Per Contract') + '</div>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="col-6 col-md-3">' +
+                            '<div class="p-2 border rounded" style="background:#f8fafc;border-color:#e2e8f0;">' +
+                                '<div class="text-muted" style="font-size:11px;text-transform:uppercase;font-weight:700;letter-spacing:0.5px;">Scheduled (' + escapeHtml(wl.month_name) + ')</div>' +
+                                '<div class="fw-bold text-primary" style="font-size:17px;margin-top:2px;">' + wl.formatted_hours + ' <span style="font-size:12px;font-weight:normal;">hrs</span></div>' +
+                                '<div class="text-muted" style="font-size:10.5px;">' + wl.total_sessions + ' session' + (wl.total_sessions !== 1 ? 's' : '') + '</div>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="col-6 col-md-3">' +
+                            '<div class="p-2 border rounded" style="background:#f8fafc;border-color:#e2e8f0;">' +
+                                '<div class="text-muted" style="font-size:11px;text-transform:uppercase;font-weight:700;letter-spacing:0.5px;">Norm Balance</div>' +
+                                '<div class="fw-bold ' + gapClass + '" style="font-size:17px;margin-top:2px;">' + (isInternal ? gapText : '—') + '</div>' +
+                                '<div class="text-muted" style="font-size:10.5px;">' + (isInternal ? (wl.status === 'OK' ? '<span class="text-success fw-semibold"><i class="fas fa-check-circle me-1"></i>Target Met</span>' : '<span class="text-warning fw-semibold"><i class="fas fa-hourglass-half me-1"></i>In Progress</span>') : 'Visiting') + '</div>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="col-6 col-md-3">' +
+                            '<div class="p-2 border rounded" style="background:#f8fafc;border-color:#e2e8f0;">' +
+                                '<div class="text-muted" style="font-size:11px;text-transform:uppercase;font-weight:700;letter-spacing:0.5px;">Progress</div>' +
+                                '<div class="fw-bold" style="color:' + progressBg + ';font-size:17px;margin-top:2px;">' + (isInternal ? wl.norm_percentage + '%' : '100%') + '</div>' +
+                                '<div class="progress mt-1" style="height:6px;background:#e2e8f0;border-radius:3px;">' +
+                                    '<div class="progress-bar" role="progressbar" style="width:' + Math.min(100, wl.norm_percentage) + '%;background-color:' + progressBg + ';border-radius:3px;"></div>' +
+                                '</div>' +
+                            '</div>' +
+                        '</div>' +
+                    '</div>' +
+                    subjectsHtml +
+                '</div>';
+
+            if (placeholder) placeholder.style.display = 'none';
+            cardContent.style.display = 'block';
+        })
+        .catch(function(err) {
+            console.error('Error loading lecturer details:', err);
+        });
+}
+
+function onCoLecturerChange(coLecturerId) {
+    const wrap = document.getElementById('coLecturerPreviewWrapper');
+    if (!wrap) return;
+    if (!coLecturerId) {
+        wrap.innerHTML = '';
+        wrap.style.display = 'none';
+        return;
+    }
+    const select = document.getElementById('coLecturerId');
+    const text = select.options[select.selectedIndex].text;
+    wrap.innerHTML =
+        '<div class="alert alert-info py-2 px-3 mb-0 d-flex align-items-center justify-content-between" style="font-size:12.5px;">' +
+            '<div><i class="fas fa-user-plus text-primary me-2"></i><strong>Co-Lecturer Assigned:</strong> ' + escapeHtml(text) + '</div>' +
+            '<span class="badge bg-primary">Shared Module</span>' +
+        '</div>';
+    wrap.style.display = 'block';
+}
+
+function onScheduleDateChanged() {
+    let lecId = null;
+    const lecEl = document.getElementById('lecturerId');
+    if (lecEl && lecEl.value) {
+        lecId = lecEl.value;
+    } else {
+        const hiddenLec = document.querySelector('input[name="lecturer_id"]');
+        if (hiddenLec && hiddenLec.value) lecId = hiddenLec.value;
+    }
+    if (lecId) {
+        loadFullLecturerDetails(lecId);
+    }
+}
+
+// ============================================================
+// Department Hierarchy List Drawer Interactions
+// ============================================================
+
+function toggleHierarchyDrawer() {
+    const drawer = document.getElementById('departmentHierarchyDrawer');
+    const btn = document.getElementById('btnToggleHierarchy');
+    if (!drawer) return;
+    if (drawer.style.display === 'none' || !drawer.style.display) {
+        drawer.style.display = 'block';
+        if (btn) btn.innerHTML = '<i class="fas fa-times me-1"></i> Close Hierarchy List';
+        drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else {
+        drawer.style.display = 'none';
+        if (btn) btn.innerHTML = '<i class="fas fa-sitemap me-1"></i> View Department Hierarchy List';
+    }
+}
+
+function selectLecturerFromHierarchy(lecturerId) {
+    const select = document.getElementById('lecturerId');
+    if (select) {
+        select.value = lecturerId;
+        loadFullLecturerDetails(lecturerId);
+        triggerConflictCheck();
+
+        // Visual flash feedback on the card
+        const card = document.getElementById('lecturerDetailsCard');
+        if (card) {
+            card.style.borderColor = '#10b981';
+            card.style.boxShadow = '0 0 0 3px rgba(16, 185, 129, 0.25)';
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            setTimeout(function() {
+                card.style.borderColor = '#e2e8f0';
+                card.style.boxShadow = '';
+            }, 1800);
+        }
+
+        // Close drawer to return to form
+        const drawer = document.getElementById('departmentHierarchyDrawer');
+        const btn = document.getElementById('btnToggleHierarchy');
+        if (drawer) drawer.style.display = 'none';
+        if (btn) btn.innerHTML = '<i class="fas fa-sitemap me-1"></i> View Department Hierarchy List';
+    }
+}
+
+function filterHierarchyTable(query) {
+    const q = (query || '').toLowerCase().trim();
+    const rows = document.querySelectorAll('.hierarchy-lec-row');
+    const depts = document.querySelectorAll('.hierarchy-dept-block');
+
+    rows.forEach(function(r) {
+        const text = r.getAttribute('data-search') || r.innerText.toLowerCase();
+        if (!q || text.indexOf(q) !== -1) {
+            r.style.display = '';
+        } else {
+            r.style.display = 'none';
+        }
+    });
+
+    depts.forEach(function(d) {
+        const visibleRows = d.querySelectorAll('.hierarchy-lec-row:not([style*="display: none"])');
+        d.style.display = visibleRows.length > 0 ? '' : 'none';
+    });
+}
+
+// ============================================================
+// Form submit validation: require at least one slot checked
+// ============================================================
+
+document.addEventListener('DOMContentLoaded', function() {
+
+    const form = document.getElementById('scheduleForm');
+    if (form) {
+        form.addEventListener('submit', function(e) {
+            const ids = getCheckedSlotIds();
+            if (ids.length === 0) {
+                e.preventDefault();
+                const hint = document.getElementById('slotValidationMsg');
+                if (hint) hint.style.display = 'block';
+                document.getElementById('timeSlotsContainer').scrollIntoView({behavior:'smooth'});
+            }
+        });
+    }
+});
+
+
+// ============================================================
+// Initialize form on page load
+// ============================================================
+
+window.addEventListener('load', function () {
+
+    let initLecId = null;
+    const lecturerElement = document.getElementById('lecturerId');
+    if (lecturerElement && lecturerElement.value) {
+        initLecId = lecturerElement.value;
+    } else {
+        const hiddenLec = document.querySelector('input[name="lecturer_id"]');
+        if (hiddenLec && hiddenLec.value) initLecId = hiddenLec.value;
+    }
+
+    if (initLecId) {
+        loadFullLecturerDetails(initLecId);
+    }
+
+    const coLecEl = document.getElementById('coLecturerId');
+    if (coLecEl && coLecEl.value) {
+        onCoLecturerChange(coLecEl.value);
+    }
+
+
+    const dateElement =
+        document.getElementById('scheduleDate');
+
+    if (
+        dateElement &&
+        dateElement.value
+    ) {
+
+        // Fill day name
+        if (
+            typeof fillDayName === 'function'
+        ) {
+
+            fillDayName(
+                'scheduleDate',
+                'dayName'
+            );
+        }
+
+
+        // Check conflicts using already-checked boxes
+        triggerConflictCheck();
+    }
+
+    // Toggle Classroom field based on Class Type Selection
+    const classTypeSelect = document.querySelector('select[name=\"class_type\"]');
+    const classroomSelect = document.getElementById('classroomId');
+    const classroomStar = document.getElementById('classroomRequiredStar');
+
+    function toggleClassroomRequired() {
+        if (!classTypeSelect || !classroomSelect) return;
+        var type = classTypeSelect.value;
+        if (type === 'Online') {
+            // Online: classroom not required
+            classroomSelect.required  = false;
+            classroomSelect.disabled  = false; // keep enabled so user can optionally pick one
+            classroomSelect.style.borderColor = '#cbd5e0';
+            classroomSelect.style.background  = '#f7fafc';
+            if (classroomStar) classroomStar.style.display = 'none';
+            // Show an inline hint
+            var hint = document.getElementById('classroomOnlineHint');
+            if (hint) hint.style.display = 'inline';
+        } else {
+            // Physical / Hybrid: classroom required
+            classroomSelect.required  = true;
+            classroomSelect.disabled  = false;
+            classroomSelect.style.borderColor = '';
+            classroomSelect.style.background  = '';
+            if (classroomStar) classroomStar.style.display = 'inline';
+            var hint = document.getElementById('classroomOnlineHint');
+            if (hint) hint.style.display = 'none';
+        }
+    }
+
+
+    // Subject autocomplete: map labels to IDs using datalist options
+    var SUBJECTS = $subjectsJs;
+
+    function initSubjectAutocomplete() {
+        var map = {};
+        SUBJECTS.forEach(function(s) { map[s.label] = s.id; });
+
+        var input = document.getElementById('subjectSearch');
+        var hid   = document.getElementById('subjectId');
+
+        if (!input || !hid) return;
+
+        input.addEventListener('input', function() {
+            var v = input.value.trim() || '';
+            var hidNewName = document.getElementById('newSubjectName');
+            var hidNewCode = document.getElementById('newSubjectCode');
+            var hint = document.getElementById('newSubjectHint');
+            var preview = document.getElementById('newSubjectPreview');
+
+            if (map[v]) {
+                // Matched an existing subject
+                hid.value = map[v];
+                if (hidNewName) hidNewName.value = '';
+                if (hidNewCode) hidNewCode.value = '';
+                if (hint) hint.style.display = 'none';
+            } else if (v.length > 0) {
+                // Not found – will be saved as new subject
+                hid.value = '';
+                if (hidNewName) hidNewName.value = v;
+                if (hidNewCode) hidNewCode.value = '';
+                if (hint) hint.style.display = 'block';
+                if (preview) preview.textContent = '"' + v + '"';
+            } else {
+                hid.value = '';
+                if (hidNewName) hidNewName.value = '';
+                if (hidNewCode) hidNewCode.value = '';
+                if (hint) hint.style.display = 'none';
+            }
+        });
+
+        // If a hidden subject_id exists on load, ensure the visible input shows the label
+        if (hid.value && !input.value) {
+            var id = parseInt(hid.value, 10);
+            var found = SUBJECTS.find(function(s){ return s.id === id; });
+            if (found) input.value = found.label;
+        }
+    }
+
+    if (classTypeSelect) {
+        classTypeSelect.addEventListener('change', function() {
+            toggleClassroomRequired();
+            triggerConflictCheck();
+        });
+        toggleClassroomRequired();
+    }
+
+    initSubjectAutocomplete();
+    onSlotCheckboxChange();
+
+    // Init recurrence
+    if (document.getElementById('repeatWeekly')) {
+        toggleRecurrenceInput();
+    }
+
+    // Sync summary when date changes
+    var schedDateEl = document.getElementById('scheduleDate');
+    if (schedDateEl) {
+        schedDateEl.addEventListener('change', function() {
+            fillDayName('scheduleDate', 'dayName');
+            triggerConflictCheck();
+            updateScheduleSummary();
+        });
+    }
+
+    // Confirmation modal: intercept form submit
+    var form = document.getElementById('scheduleForm');
+    var confirmBtn = document.getElementById('confirmSaveBtn');
+    var doSubmit = false;
+
+    if (form) {
+        form.addEventListener('submit', function(e) {
+            // Slot check
+            var ids = getCheckedSlotIds();
+            if (ids.length === 0) {
+                e.preventDefault();
+                var hint = document.getElementById('slotValidationMsg');
+                if (hint) hint.style.display = 'block';
+                document.getElementById('timeSlotsContainer').scrollIntoView({behavior:'smooth'});
+                return;
+            }
+
+            // If repeat is on and total > 1, show confirmation modal
+            var sw = document.getElementById('repeatWeekly');
+            if (sw && sw.checked && !doSubmit) {
+                e.preventDefault();
+                buildConfirmModal();
+                var modal = new bootstrap.Modal(document.getElementById('confirmScheduleModal'));
+                modal.show();
+                return;
+            }
+        });
+    }
+
+    if (confirmBtn) {
+        confirmBtn.addEventListener('click', function() {
+            doSubmit = true;
+            var modal = bootstrap.Modal.getInstance(document.getElementById('confirmScheduleModal'));
+            if (modal) modal.hide();
+            form.submit();
+        });
+    }
+
+});
+
+function buildConfirmModal() {
+    var fw  = parseInt(document.getElementById('futureWeeks')  ? document.getElementById('futureWeeks').value  : 0, 10) || 0;
+    var pw  = parseInt(document.getElementById('previousWeeks') ? document.getElementById('previousWeeks').value : 0, 10) || 0;
+    var dir = getDirection();
+    if (dir === 'future') pw = 0;
+    if (dir === 'prev')   fw = 0;
+    var total = 1 + fw + pw;
+
+    var dateSel = document.getElementById('scheduleDate');
+    var baseDate = dateSel ? dateSel.value : '';
+
+    // Lecturer name
+    var lecSel = document.getElementById('lecturerId');
+    var lecName = lecSel && lecSel.selectedIndex > 0 ? lecSel.options[lecSel.selectedIndex].text : '—';
+
+    // Subject
+    var subInput = document.getElementById('subjectSearch');
+    var subName = subInput ? (subInput.value.trim() || '— (None)') : '—';
+
+    // Time
+    var checkedSlots = document.querySelectorAll('.slot-checkbox:checked');
+    var slotLabels = [];
+    checkedSlots.forEach(function(cb) {
+        var lbl = document.querySelector('label[id="label_slot_' + cb.value + '"] strong');
+        if (lbl) slotLabels.push(lbl.textContent.trim());
+    });
+    var timeStr = slotLabels.length ? slotLabels.join(' + ') : '—';
+
+    // Total hours
+    var totalHrsEl = document.getElementById('totalHoursValue');
+    var totalHrs = totalHrsEl ? totalHrsEl.textContent.trim() + ' hr' : '—';
+
+    var body = document.getElementById('confirmModalBody');
+    if (!body) return;
+
+    var rows = [
+        ['<i class="fas fa-calendar me-1 text-primary"></i>Selected Date', formatDateDisplay(baseDate)],
+        ['<i class="fas fa-user-tie me-1 text-primary"></i>Lecturer', lecName],
+        ['<i class="fas fa-book me-1 text-primary"></i>Subject / Module', subName],
+        ['<i class="fas fa-clock me-1 text-primary"></i>Time Slot(s)', timeStr],
+        ['<i class="fas fa-hourglass-half me-1 text-primary"></i>Total Hours', totalHrs],
+        ['<i class="fas fa-arrow-left me-1 text-warning"></i>Previous Weeks', pw > 0 ? pw + ' week' + (pw>1?'s':'') : 'None'],
+        ['<i class="fas fa-arrow-right me-1 text-success"></i>Future Weeks', fw > 0 ? fw + ' week' + (fw>1?'s':'') : 'None'],
+        ['<i class="fas fa-layer-group me-1 text-danger"></i><strong>Total Dates Affected</strong>', '<strong>' + total + '</strong>'],
+    ];
+
+    var html = '<table class="table table-sm table-bordered mb-0" style="font-size:13px;">';
+    rows.forEach(function(r) { html += '<tr><td class="text-muted" style="width:45%">' + r[0] + '</td><td>' + r[1] + '</td></tr>'; });
+    html += '</table>';
+    if (total > 1) {
+        html += '<div class="alert alert-warning mt-2 py-2" style="font-size:12px;"><i class="fas fa-exclamation-triangle me-1"></i>Existing schedules for the same lecturer &amp; time slot will be <strong>skipped</strong> (no duplicates created).</div>';
+    }
+    body.innerHTML = html;
+}
+
+</script>
+JS;
+
+
+
+// ============================================================
+// Footer
+// ============================================================
+
+include __DIR__ . '/../includes/footer.php';
+
+?>

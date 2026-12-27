@@ -35,6 +35,7 @@ import { HallsAvailabilityView } from './components/HallsAvailabilityView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
 import { RescheduleHistoryView } from './components/RescheduleHistoryView';
 import { ReportsView } from './components/ReportsView';
+import { BackupRestoreView } from './components/BackupRestoreView';
 import { StaffDirectoryView } from './components/StaffDirectoryView';
 import { ScheduleFormModal, ScheduleModalMode } from './components/ScheduleFormModal';
 import { SmartFullscreenLoader, WorkspaceSkeleton } from './components/SmartLoader';
@@ -111,7 +112,10 @@ function SchedulerWorkspace() {
         setAccess(effective);
         if (!effective.canEdit) {
           setActiveView((prev) =>
-            prev === 'auto-scheduler' || prev === 'reports' || prev === 'reschedules'
+            prev === 'auto-scheduler' ||
+            prev === 'reports' ||
+            prev === 'reschedules' ||
+            prev === 'backup'
               ? 'dashboard'
               : prev
           );
@@ -400,6 +404,21 @@ function SchedulerWorkspace() {
               history={history}
               lecturers={lecturers}
               classrooms={classrooms}
+              onToast={showToast}
+            />
+          )}
+
+          {activeView === 'backup' && access.canEdit && (
+            <BackupRestoreView
+              adminUid={user.uid}
+              adminLabel={user.displayName || user.email || 'Administrator'}
+              schedules={schedules}
+              history={history}
+              subjects={subjects}
+              customLecturers={customLecturers}
+              customClassrooms={customClassrooms}
+              roomSettings={roomSettings}
+              onRefresh={refreshData}
               onToast={showToast}
             />
           )}

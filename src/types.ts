@@ -272,4 +272,5 @@ export type AppView =
   | 'auto-scheduler'
   | 'reschedules'
   | 'reports'
+  | 'backup'
   | 'staff';

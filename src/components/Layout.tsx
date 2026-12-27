@@ -18,6 +18,7 @@ import {
   FileBarChart2,
   Monitor,
   History,
+  DatabaseBackup,
 } from 'lucide-react';
 import { AppView, UserRole } from '../types';
 import { TopSyncBeam } from './SmartLoader';
@@ -47,6 +48,7 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboar
   { id: 'auto-scheduler', label: 'Auto-Schedule', icon: Wand2 },
   { id: 'reschedules', label: 'Reschedule History', icon: History },
   { id: 'reports', label: 'Reports & Audit', icon: FileBarChart2 },
+  { id: 'backup', label: 'Backup & Restore', icon: DatabaseBackup },
   { id: 'staff', label: 'Staff Directory', icon: Users },
 ];
 
@@ -60,6 +62,7 @@ const VIEW_LABELS: Record<AppView, string> = {
   'auto-scheduler': 'Scheduling / Automatic Conflict-Free Planner',
   reschedules: 'Admin / Reschedule History & Conducted Tracker',
   reports: 'ChronoBCAS / Reports, PDF & Excel Exports',
+  backup: 'Admin / Database Backup & Restore',
   staff: 'Directory / Academic Staff Hierarchy',
 };
 
@@ -82,7 +85,11 @@ export function Layout({
   const visibleNavItems = canEdit
     ? NAV_ITEMS
     : NAV_ITEMS.filter(
-        (item) => item.id !== 'auto-scheduler' && item.id !== 'reports' && item.id !== 'reschedules'
+        (item) =>
+          item.id !== 'auto-scheduler' &&
+          item.id !== 'reports' &&
+          item.id !== 'reschedules' &&
+          item.id !== 'backup'
       );
 
   const handleNav = (id: AppView) => {

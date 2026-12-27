@@ -112,7 +112,7 @@ STRICT EXTRACTION RULES:
    - gridStartTime / gridEndTime: from the column header span in 24-hour HH:MM format.
    Handles inconsistent dashes/spaces like "HND BM 74-AP-Ms.Ayesha-Starts on Dec 14th", "Access 328 -FR& W- Ms.Anjana", "CCDT 11-CS– Mr.Chaturanga (4.00-7.00-Drawing Technique)", "FBIT 16-PCS-Mr.Chinthaka".
    Note: For afternoon times like "(4.00-7.00)" or "(1pm-4pm)" or "(9.00-12.30)", infer 24-hour HH:MM accurately using the column position (e.g., 4.00-7.00 in an afternoon block is 16:00-19:00).
-3. CLASS TYPE: If hallRaw contains "ONLINE" or "WFH", set classType to "Online". Otherwise "Physical".
+3. CLASS TYPE: If hallRaw contains "ONLINE" or "WFH", OR the cell ends with "-DL" / "(DL)" / "-Online" (for example, "HND DL B04-SC-Mr.Ravindu-DL"), set classType to "Online". Do NOT remove "DL" when it is part of the program/batch code like "HND DL B04". Otherwise set classType to "Physical".
 4. EXCLUSIONS (VERY IMPORTANT — DO NOT OMIT, FLAG THEM!):
    - If a cell is crossed out / has a strikethrough line drawn through the text: set excluded=true, excludeReason="strikethrough".
    - If a cell mentions "EXAM" or "EXAMINATION" (e.g. "EXAM-Access 322,324 -Only on 28th Dec"): set excluded=true, excludeReason="exam".

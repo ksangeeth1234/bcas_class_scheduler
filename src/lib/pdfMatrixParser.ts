@@ -714,7 +714,7 @@ export async function extractPdfMatrixWithModule(
           gridEndTime,
           explicitStartTime: parsed.explicitStartTime,
           explicitEndTime: parsed.explicitEndTime,
-          classType: isOnlineRow ? 'Online' : 'Physical',
+          classType: isOnlineRow || parsed.isOnline ? 'Online' : 'Physical',
           notes: parsed.notes,
           excluded,
           excludeReason,

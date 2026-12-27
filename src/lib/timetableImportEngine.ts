@@ -227,6 +227,7 @@ export function parseCellTextHeuristic(rawText: string, hintStartHHMM?: string):
   lecturerRaw: string;
   explicitStartTime: string;
   explicitEndTime: string;
+  isOnline: boolean;
   notes: string;
   excluded: boolean;
   excludeReason: ImportExcludeReason;
@@ -265,9 +266,10 @@ export function parseCellTextHeuristic(rawText: string, hintStartHHMM?: string):
     }
   }
 
-  // Extract parenthetical time window like (9am-12pm) or (4.00-7.00-Drawing Technique)
+  // Extract parenthetical time window like (9am-12pm) or (4.00-7.00-Drawing Technique) or (DL)
   let explicitStartTime = '';
   let explicitEndTime = '';
+  let isOnline = false;
   const parenMatch = /\(([^)]+)\)/.exec(working);
   if (parenMatch) {
     const inside = parenMatch[1];
@@ -279,7 +281,13 @@ export function parseCellTextHeuristic(rawText: string, hintStartHHMM?: string):
         .replace(TIME_RANGE_RE, '')
         .replace(/^[\s\-–—,]+|[\s\-–—,]+$/g, '')
         .trim();
-      if (leftover) noteMatches.push(leftover);
+      if (/^(dl|online)$/i.test(leftover)) {
+        isOnline = true;
+      } else if (leftover) {
+        noteMatches.push(leftover);
+      }
+    } else if (/^(dl|online)$/i.test(inside.trim())) {
+      isOnline = true;
     } else if (inside.trim()) {
       noteMatches.push(inside.trim());
     }
@@ -297,21 +305,57 @@ export function parseCellTextHeuristic(rawText: string, hintStartHHMM?: string):
   let module = '';
   let lecturerRaw = '';
 
+  const isOnlineToken = (token: string) => /^(dl|online)$/i.test(token.trim());
+
   const lecIdx = parts.findIndex((p, i) => i > 0 && /^(mr|ms|mrs|miss|dr|prof|chef)\.?\s+/i.test(p));
   if (lecIdx >= 0) {
     lecturerRaw = parts[lecIdx];
     module = parts.slice(1, lecIdx).join(' - ').trim();
     if (lecIdx < parts.length - 1) {
-      noteMatches.push(parts.slice(lecIdx + 1).join(' - ').trim());
+      const remaining = parts.slice(lecIdx + 1);
+      const filteredNotes: string[] = [];
+      for (const tok of remaining) {
+        if (isOnlineToken(tok)) {
+          isOnline = true;
+        } else {
+          filteredNotes.push(tok);
+        }
+      }
+      if (filteredNotes.length > 0) {
+        noteMatches.push(filteredNotes.join(' - ').trim());
+      }
     }
-  } else if (parts.length >= 3) {
-    module = parts[1];
-    lecturerRaw = parts[2];
-  } else if (parts.length === 2) {
-    module = parts[1];
+  } else {
+    // No honorific prefix: strip trailing -DL / -Online marker when at least 4 segments exist
+    // (preserves program names like "HND DL B04" and module names literally called "DL")
+    const workParts = [...parts];
+    if (workParts.length >= 4 && isOnlineToken(workParts[workParts.length - 1])) {
+      isOnline = true;
+      workParts.pop();
+    }
+    if (workParts.length >= 3) {
+      module = workParts[1];
+      lecturerRaw = workParts[2];
+      if (workParts.length > 3) {
+        const extra = workParts.slice(3).filter((t) => {
+          if (isOnlineToken(t)) {
+            isOnline = true;
+            return false;
+          }
+          return true;
+        });
+        if (extra.length > 0) noteMatches.push(extra.join(' - ').trim());
+      }
+    } else if (workParts.length === 2) {
+      module = workParts[1];
+    }
   }
 
-  // Program is the leading alphabetic prefix of batch (e.g. "HND BM" from "HND BM 74", "DHM" from "DHM B21")
+  if (isOnline && !noteMatches.some((n) => /\b(online|dl)\b/i.test(n))) {
+    noteMatches.push('Online (DL)');
+  }
+
+  // Program is the leading alphabetic prefix of batch (e.g. "HND BM" from "HND BM 74", "HND DL" from "HND DL B04", "DHM" from "DHM B21")
   const progMatch = /^([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+(?:B?\d+)/i.exec(batch);
   const program = progMatch ? progMatch[1].trim() : batch.split(/\s+/)[0] ?? '';
 
@@ -322,6 +366,7 @@ export function parseCellTextHeuristic(rawText: string, hintStartHHMM?: string):
     lecturerRaw,
     explicitStartTime,
     explicitEndTime,
+    isOnline,
     notes: noteMatches.filter(Boolean).join(' · ').slice(0, 480),
     excluded,
     excludeReason,
@@ -424,9 +469,12 @@ export async function parseTimetablePdfOrImage(
           explicitEndTime: isValidHHMM(String(e.explicitEndTime ?? '').trim())
             ? String(e.explicitEndTime).trim()
             : '',
-          classType: String(e.classType ?? 'Physical').toLowerCase().includes('online')
-            ? 'Online'
-            : 'Physical',
+          classType:
+            String(e.classType ?? 'Physical').toLowerCase().includes('online') ||
+            /[-–—]\s*(dl|online)\s*(?:\([^)]*\))?$/i.test(rawText) ||
+            /\(\s*(dl|online)\s*\)/i.test(rawText)
+              ? 'Online'
+              : 'Physical',
           notes: String(e.notes ?? '').trim(),
           excluded,
           excludeReason,
@@ -573,7 +621,7 @@ export async function parseTimetableExcel(
       const gridEndTime = slotCols[endIdx].endTime;
       const struck = isCellStruck(r, sc.col);
       const parsed = parseCellTextHeuristic(txt, gridStartTime);
-      const isOnline = /online|wfh/i.test(hallRaw);
+      const isOnline = /online|wfh/i.test(hallRaw) || parsed.isOnline;
 
       entries.push({
         hallRaw,

@@ -303,11 +303,18 @@ export function TimetableImportView({
 
   const handleAssignHall = (rowId: string, classroomId: string) => {
     const room = classrooms.find((c) => c.facilityId === classroomId);
-    updateRow(rowId, {
-      classroomId,
-      classroomMatch: classroomId ? 'exact' : 'none',
-      classType: room?.isVirtual ? 'Online' : 'Physical',
-    });
+    setRows((prev) =>
+      prev.map((r) =>
+        r.rowId === rowId
+          ? {
+              ...r,
+              classroomId,
+              classroomMatch: classroomId ? 'exact' : 'none',
+              classType: room?.isVirtual ? 'Online' : r.classType,
+            }
+          : r
+      )
+    );
   };
 
   const openAddLecturerModal = (row: ReconciledImportRow) => {
@@ -535,6 +542,11 @@ export function TimetableImportView({
             <code className="font-mono text-slate-800">
               DHM B21 - OHS - Ms. Semini (9am-12pm)
             </code>
+            <span className="text-slate-400">|</span>
+            <code className="font-mono text-slate-800">
+              HND DL B04-SC-Mr.Ravindu-DL
+            </code>
+            <span className="text-sky-700 font-medium">(-DL = Online)</span>
           </div>
 
           {extractError && (
@@ -802,12 +814,28 @@ export function TimetableImportView({
                             placeholder={`Match "${row.hallRaw}"...`}
                             emptyText="Hall not found"
                           />
-                          <div className="flex items-center justify-between text-[10.5px]">
-                            <span className="text-slate-400 truncate max-w-[160px]" title={row.hallRaw}>
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
+                            <span className="text-slate-400 truncate max-w-[125px]" title={row.hallRaw}>
                               PDF: {row.hallRaw}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateRow(row.rowId, {
+                                  classType: row.classType === 'Online' ? 'Physical' : 'Online',
+                                })
+                              }
+                              title="Toggle Physical / Online class mode"
+                              className={`px-1.5 py-0.5 rounded font-semibold border transition-colors ${
+                                row.classType === 'Online'
+                                  ? 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              {row.classType === 'Online' ? 'Online' : 'Physical'}
+                            </button>
                             {hallMissing && (
-                              <span className="text-amber-800 font-semibold">Pick hall</span>
+                              <span className="w-full text-amber-800 font-semibold">Pick hall</span>
                             )}
                           </div>
                         </td>

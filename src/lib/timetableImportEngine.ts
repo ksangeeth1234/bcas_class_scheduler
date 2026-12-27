@@ -738,10 +738,26 @@ function matchClassroom(
     return { id: wfh?.facilityId ?? '', confidence: 'exact', isOnline: true };
   }
 
+  const extractRoomNum = (s: string): string => {
+    const m = /\b(\d{3})\b/.exec(s);
+    return m ? m[1] : '';
+  };
+  const extractPrefix = (s: string): string => {
+    const n = normalizeText(s);
+    if (n.startsWith('dl ')) return 'dl';
+    if (n.startsWith('west ')) return 'west';
+    if (n.startsWith('east ')) return 'east';
+    if (n.startsWith('tech ')) return 'tech';
+    if (n.startsWith('civil ')) return 'civil';
+    return '';
+  };
+
   const stripCap = (s: string) =>
     normalizeText(s.replace(/\([^)]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' '));
 
   const rawNoCap = stripCap(hallRaw);
+  const rawNum = extractRoomNum(hallRaw);
+  const rawPrefix = extractPrefix(hallRaw);
 
   let best: Classroom | undefined;
   let bestScore = 0;
@@ -749,8 +765,18 @@ function matchClassroom(
   for (const room of classrooms) {
     const rNorm = normalizeText(room.name);
     const rNoCap = stripCap(room.name);
+    const rNum = extractRoomNum(room.name);
+    const rPrefix = extractPrefix(room.name);
+
+    // If both input and candidate specify a 3-digit room number, enforce exact room number match
+    if (rawNum && rNum && rawNum !== rNum) {
+      continue;
+    }
+
     let score = 0;
-    if (rNorm === norm || rNoCap === rawNoCap) {
+    if (rawNum && rNum && rawNum === rNum && (!rawPrefix || !rPrefix || rawPrefix === rPrefix)) {
+      score = 1.0;
+    } else if (rNorm === norm || rNoCap === rawNoCap) {
       score = 1.0;
     } else if (rNoCap && rawNoCap && (rNoCap.includes(rawNoCap) || rawNoCap.includes(rNoCap))) {
       score = 0.92;
@@ -1090,9 +1116,9 @@ export async function commitImportedSchedules(params: {
         (row.matchedSubjectId && subjects.find((s) => s.id === row.matchedSubjectId)) ||
         subjectByNorm.get(normalizeText(row.moduleLabel));
       const seriesId = targetDates.length > 1 ? makeSafeId('impser') : '';
-      const roomId = row.classType === 'Online' && !room ? '' : room?.facilityId ?? '';
+      const roomId = room?.facilityId ?? '';
       const roomName =
-        room?.name ?? (row.classType === 'Online' ? 'Online Session' : row.hallRaw || '');
+        room?.name ?? (row.hallRaw.trim() || (row.classType === 'Online' ? 'Online Session' : ''));
       const hallCap = room ? room.capacity : row.classType === 'Online' ? 200 : 0;
 
       for (const dateStr of targetDates) {

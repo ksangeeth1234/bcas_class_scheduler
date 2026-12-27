@@ -276,20 +276,66 @@ export function TimetableImportView({
     }
   };
 
-  const updateRow = (rowId: string, patch: Partial<ReconciledImportRow>) => {
+  const updateRowTime = (rowId: string, field: 'startTime' | 'endTime', value: string) => {
+    const isHHMM = /^\d{2}:\d{2}$/.test(value);
+    const minsToHHMM = (total: number) => {
+      const clamped = Math.max(0, Math.min(23 * 60 + 55, total));
+      const h = Math.floor(clamped / 60);
+      const m = clamped % 60;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    };
+
     setRows((prev) =>
       prev.map((r) => {
         if (r.rowId !== rowId) return r;
-        const next = { ...r, ...patch };
-        if (patch.startTime !== undefined || patch.endTime !== undefined) {
+        let nextStart = field === 'startTime' ? value : r.startTime;
+        let nextEnd = field === 'endTime' ? value : r.endTime;
+
+        // If user moves startTime forward past current endTime, preserve previous duration
+        // instead of immediately locking them into an "Invalid time" error.
+        if (
+          field === 'startTime' &&
+          isHHMM &&
+          /^\d{2}:\d{2}$/.test(r.endTime) &&
+          timeToMinutes(nextStart) >= timeToMinutes(r.endTime)
+        ) {
+          const prevDur =
+            /^\d{2}:\d{2}$/.test(r.startTime) && timeToMinutes(r.endTime) > timeToMinutes(r.startTime)
+              ? timeToMinutes(r.endTime) - timeToMinutes(r.startTime)
+              : 60;
+          nextEnd = minsToHHMM(timeToMinutes(nextStart) + Math.max(30, prevDur));
+        }
+
+        const next: ReconciledImportRow = {
+          ...r,
+          startTime: nextStart,
+          endTime: nextEnd,
+        };
+
+        if (
+          /^\d{2}:\d{2}$/.test(nextStart) &&
+          /^\d{2}:\d{2}$/.test(nextEnd) &&
+          timeToMinutes(nextEnd) > timeToMinutes(nextStart)
+        ) {
           const day = getDayName(anchorDate) || selectedDay;
-          const ids = mapWindowToSlotIds(next.startTime, next.endTime, day);
+          const ids = mapWindowToSlotIds(nextStart, nextEnd, day);
           const win = getSlotWindow(ids);
           next.timeSlotIds = ids;
-          next.totalHours = Math.max(0.1, win.totalHours || 0);
+          next.totalHours = Math.max(
+            0.1,
+            win.totalHours > 0
+              ? win.totalHours
+              : Math.round(((timeToMinutes(nextEnd) - timeToMinutes(nextStart)) / 60) * 100) / 100
+          );
         }
         return next;
       })
+    );
+  };
+
+  const updateRow = (rowId: string, patch: Partial<ReconciledImportRow>) => {
+    setRows((prev) =>
+      prev.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r))
     );
   };
 
@@ -841,7 +887,7 @@ export function TimetableImportView({
                   <tr className="bg-slate-50/70 border-b border-slate-200 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
                     <th className="py-2.5 pl-4 pr-2 w-10">Use</th>
                     <th className="py-2.5 px-2 min-w-[200px]">Lecture Hall</th>
-                    <th className="py-2.5 px-2 min-w-[195px]">Time Window</th>
+                    <th className="py-2.5 px-2 min-w-[260px]">Time Window</th>
                     <th className="py-2.5 px-2 min-w-[130px]">Batch</th>
                     <th className="py-2.5 px-2 min-w-[165px]">Module / Subject</th>
                     <th className="py-2.5 px-2 min-w-[245px]">Lecturer (Search or Add)</th>
@@ -856,8 +902,8 @@ export function TimetableImportView({
                       row.included && row.classType !== 'Online' && !row.classroomId;
                     const tone = row.lecturerId ? getDepartmentTone(row.department) : null;
                     const invalidTime =
-                      !row.startTime ||
-                      !row.endTime ||
+                      !/^\d{2}:\d{2}$/.test(row.startTime) ||
+                      !/^\d{2}:\d{2}$/.test(row.endTime) ||
                       timeToMinutes(row.endTime) <= timeToMinutes(row.startTime);
 
                     return (
@@ -917,24 +963,26 @@ export function TimetableImportView({
 
                         {/* Time Window */}
                         <td className="py-2.5 px-2 space-y-1">
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1.5">
                             <input
                               type="time"
+                              aria-label="Start time"
                               value={row.startTime}
-                              onChange={(e) => updateRow(row.rowId, { startTime: e.target.value })}
-                              className="w-[88px] px-1.5 py-1 text-[11px] font-mono border border-slate-200 rounded bg-white"
+                              onChange={(e) => updateRowTime(row.rowId, 'startTime', e.target.value)}
+                              className="w-[114px] px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-white focus:border-[#1e3a5f] focus:outline-none"
                             />
                             <span className="text-slate-400">–</span>
                             <input
                               type="time"
+                              aria-label="End time"
                               value={row.endTime}
-                              onChange={(e) => updateRow(row.rowId, { endTime: e.target.value })}
-                              className="w-[88px] px-1.5 py-1 text-[11px] font-mono border border-slate-200 rounded bg-white"
+                              onChange={(e) => updateRowTime(row.rowId, 'endTime', e.target.value)}
+                              className="w-[114px] px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-white focus:border-[#1e3a5f] focus:outline-none"
                             />
                           </div>
                           <div className="flex items-center justify-between text-[10.5px]">
                             {invalidTime ? (
-                              <span className="text-red-600 font-semibold">Invalid time</span>
+                              <span className="text-red-600 font-semibold">End must be after start</span>
                             ) : (
                               <span className="font-mono font-semibold text-[#1e3a5f]">
                                 {formatDurationCompact(row.totalHours)}

@@ -270,6 +270,7 @@ export type AppView =
   | 'halls'
   | 'display'
   | 'auto-scheduler'
+  | 'import-timetable'
   | 'reschedules'
   | 'reports'
   | 'backup'

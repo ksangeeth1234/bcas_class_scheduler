@@ -386,3 +386,132 @@ export function ReportGenerationLoader({
   );
 }
 
+interface TimetableImportLoaderProps {
+  open: boolean;
+  mode: 'analyze' | 'commit';
+  fileName?: string;
+  phaseText?: string;
+  percent?: number;
+}
+
+const ANALYZE_PHASES = [
+  'Reading timetable matrix layout & headers...',
+  'Scanning merged hall rows & explicit time windows...',
+  'Filtering exams, rescheduled & crossed-out entries...',
+  'Reconciling lecturers, departments & modules with database...',
+];
+
+export function TimetableImportLoader({
+  open,
+  mode,
+  fileName = 'timetable',
+  phaseText,
+  percent,
+}: TimetableImportLoaderProps) {
+  const [phaseIdx, setPhaseIdx] = useState(0);
+
+  useEffect(() => {
+    if (!open || mode !== 'analyze') {
+      setPhaseIdx(0);
+      return;
+    }
+    setPhaseIdx(0);
+    const timer = window.setInterval(() => {
+      setPhaseIdx((prev) => Math.min(prev + 1, ANALYZE_PHASES.length - 1));
+    }, 1100);
+    return () => window.clearInterval(timer);
+  }, [open, mode]);
+
+  if (!open) return null;
+
+  const isCommit = mode === 'commit';
+  const displayPhase = isCommit
+    ? phaseText || 'Feeding validated schedules into Firebase...'
+    : ANALYZE_PHASES[phaseIdx];
+  const barPct = isCommit
+    ? Math.max(4, Math.min(100, percent ?? 15))
+    : Math.round(((phaseIdx + 1) / ANALYZE_PHASES.length) * 90);
+
+  return (
+    <div
+      className="fixed inset-0 z-[75] bg-[#0b1726]/70 flex items-center justify-center p-4"
+      role="status"
+      aria-live="polite"
+      aria-label={isCommit ? 'Importing schedules to Firebase' : 'Analyzing timetable file'}
+    >
+      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-2xl p-6 sm:p-7 text-center">
+        <div className="relative w-20 h-20 mx-auto flex items-center justify-center mb-5">
+          <svg
+            className="absolute inset-0 w-full h-full bcas-orbit-cw"
+            viewBox="0 0 100 100"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle cx="50" cy="50" r="44" stroke="rgba(17,34,56,0.12)" strokeWidth="2.5" />
+            <path
+              d="M50 6 A44 44 0 0 1 94 50"
+              stroke={isCommit ? '#059669' : '#1e3a5f'}
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+          </svg>
+          <svg
+            className="absolute inset-2.5 w-[60px] h-[60px] bcas-orbit-ccw"
+            viewBox="0 0 100 100"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle
+              cx="50"
+              cy="50"
+              r="38"
+              stroke="rgba(14,165,233,0.22)"
+              strokeWidth="1.5"
+              strokeDasharray="6 7"
+            />
+            <path
+              d="M50 88 A38 38 0 0 1 12 50"
+              stroke={isCommit ? '#0ea5e9' : '#0284c7'}
+              strokeWidth="2.5"
+              strokeLinecap="round"
+            />
+          </svg>
+          <div className="relative w-9 h-9 rounded-xl bg-[#112238] text-white flex items-center justify-center bcas-core shadow-sm">
+            <span className="text-[10px] font-bold tracking-wider uppercase">
+              {isCommit ? 'DB' : 'AI'}
+            </span>
+          </div>
+        </div>
+
+        <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-sky-700 mb-1">
+          {isCommit ? 'ChronoBCAS Data Feed' : 'ChronoBCAS Matrix Scanner'}
+        </div>
+        <h3
+          className="text-base font-bold text-slate-900 tracking-tight truncate"
+          style={{ fontFamily: 'var(--font-display)' }}
+        >
+          {isCommit ? 'Saving Imported Timetable' : fileName}
+        </h3>
+        <p className="text-xs text-slate-600 mt-2 min-h-[18px]">{displayPhase}</p>
+
+        <div className="mt-5">
+          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-500 ${
+                isCommit
+                  ? 'bg-gradient-to-r from-emerald-700 to-sky-500'
+                  : 'bg-gradient-to-r from-[#1e3a5f] to-sky-500'
+              }`}
+              style={{ width: `${barPct}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500">
+            <span>{isCommit ? 'Writing to Firestore' : `Phase ${phaseIdx + 1} of ${ANALYZE_PHASES.length}`}</span>
+            <span className="font-mono font-semibold text-slate-700 tabular-nums">{barPct}%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+

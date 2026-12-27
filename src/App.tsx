@@ -33,6 +33,7 @@ import { AllSchedulesView } from './components/AllSchedulesView';
 import { LobbyDisplayView } from './components/LobbyDisplayView';
 import { HallsAvailabilityView } from './components/HallsAvailabilityView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
+import { TimetableImportView } from './components/TimetableImportView';
 import { RescheduleHistoryView } from './components/RescheduleHistoryView';
 import { ReportsView } from './components/ReportsView';
 import { BackupRestoreView } from './components/BackupRestoreView';
@@ -113,6 +114,7 @@ function SchedulerWorkspace() {
         if (!effective.canEdit) {
           setActiveView((prev) =>
             prev === 'auto-scheduler' ||
+            prev === 'import-timetable' ||
             prev === 'reports' ||
             prev === 'reschedules' ||
             prev === 'backup'
@@ -384,6 +386,18 @@ function SchedulerWorkspace() {
                 showToast(msg, 'success');
                 setActiveView('timetable');
               }}
+            />
+          )}
+
+          {activeView === 'import-timetable' && access.canEdit && (
+            <TimetableImportView
+              uid={user.uid}
+              schedules={schedules}
+              lecturers={lecturers}
+              classrooms={classrooms}
+              subjects={subjects}
+              onRefresh={refreshData}
+              onToast={showToast}
             />
           )}
 

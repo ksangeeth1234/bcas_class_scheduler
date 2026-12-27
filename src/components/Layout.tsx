@@ -19,6 +19,7 @@ import {
   Monitor,
   History,
   DatabaseBackup,
+  FileUp,
 } from 'lucide-react';
 import { AppView, UserRole } from '../types';
 import { TopSyncBeam } from './SmartLoader';
@@ -46,6 +47,7 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboar
   { id: 'display', label: 'Floor Display', icon: Monitor },
   { id: 'halls', label: 'Halls & Seats', icon: Building2 },
   { id: 'auto-scheduler', label: 'Auto-Schedule', icon: Wand2 },
+  { id: 'import-timetable', label: 'Smart Import', icon: FileUp },
   { id: 'reschedules', label: 'Reschedule History', icon: History },
   { id: 'reports', label: 'Reports & Audit', icon: FileBarChart2 },
   { id: 'backup', label: 'Backup & Restore', icon: DatabaseBackup },
@@ -60,6 +62,7 @@ const VIEW_LABELS: Record<AppView, string> = {
   display: 'Ground Floor Display / Live Hall Matrix',
   halls: 'Facilities / Lecture Halls & Seat Availability',
   'auto-scheduler': 'Scheduling / Automatic Conflict-Free Planner',
+  'import-timetable': 'ChronoBCAS / Smart Timetable PDF & Excel Import',
   reschedules: 'Admin / Reschedule History & Conducted Tracker',
   reports: 'ChronoBCAS / Reports, PDF & Excel Exports',
   backup: 'Admin / Database Backup & Restore',
@@ -87,6 +90,7 @@ export function Layout({
     : NAV_ITEMS.filter(
         (item) =>
           item.id !== 'auto-scheduler' &&
+          item.id !== 'import-timetable' &&
           item.id !== 'reports' &&
           item.id !== 'reschedules' &&
           item.id !== 'backup'

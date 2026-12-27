@@ -375,7 +375,7 @@ function normalizeScheduleItem(raw: unknown): Omit<ScheduleDoc, 'createdAt' | 'u
     timeSlotIds: rawSlots,
     startTime,
     endTime,
-    totalHours: clampNum(r.totalHours, 0.5, 16, 1),
+    totalHours: clampNum(r.totalHours, 0.1, 16, 1),
     lecturerId: sanitizeId(r.lecturerId, 'LEC', 64),
     lecturerName: clampStr(r.lecturerName, 120) || 'Lecturer',
     coLecturerId: sanitizeOptId(r.coLecturerId, 64),

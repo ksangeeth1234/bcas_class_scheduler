@@ -112,23 +112,93 @@ export function formatTime12h(hhmm: string): string {
   return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
+export const CUSTOM_SLOT_PREFIX = 'custom_';
+const CUSTOM_SLOT_RE = /^custom_(\d{2})(\d{2})_(\d{2})(\d{2})$/;
+
+export function timeToMinutes(hhmm: string): number {
+  if (!hhmm || !hhmm.includes(':')) return 0;
+  const [hStr, mStr] = hhmm.split(':');
+  return (Number(hStr) || 0) * 60 + (Number(mStr) || 0);
+}
+
+export function formatDurationCompact(hours: number): string {
+  const safe = Math.max(0, hours);
+  const totalMins = Math.round(safe * 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
+export function makeCustomSlotId(startTime: string, endTime: string): string {
+  const s = startTime.replace(':', '');
+  const e = endTime.replace(':', '');
+  return `${CUSTOM_SLOT_PREFIX}${s}_${e}`;
+}
+
+export function isCustomSlotId(id: string): boolean {
+  return CUSTOM_SLOT_RE.test(id);
+}
+
+export function parseCustomSlotId(id: string): TimeSlot | null {
+  const m = CUSTOM_SLOT_RE.exec(id);
+  if (!m) return null;
+  const startTime = `${m[1]}:${m[2]}`;
+  const endTime = `${m[3]}:${m[4]}`;
+  const startMins = timeToMinutes(startTime);
+  const endMins = timeToMinutes(endTime);
+  if (endMins <= startMins) return null;
+  const durationHrs = Math.round(((endMins - startMins) / 60) * 100) / 100;
+  const startHour = Number(m[1]);
+  const period: TimeSlot['period'] =
+    startHour < 12 ? 'Morning' : startHour < 17 ? 'Afternoon' : 'Evening';
+  return {
+    id,
+    label: `${formatTime12h(startTime)} – ${formatTime12h(endTime)}`,
+    startTime,
+    endTime,
+    durationHrs,
+    period,
+    dayType: 'Weekday',
+  };
+}
+
 export function getSlotWindow(timeSlotIds: string[]): {
   slots: TimeSlot[];
   startTime: string;
   endTime: string;
   totalHours: number;
 } {
-  const selected = ALL_TIME_SLOTS.filter((s) => timeSlotIds.includes(s.id)).sort((a, b) =>
-    a.startTime.localeCompare(b.startTime)
+  const idSet = new Set(timeSlotIds);
+  const presets = ALL_TIME_SLOTS.filter((s) => idSet.has(s.id));
+  const customs: TimeSlot[] = [];
+  const seenCustom = new Set<string>();
+  for (const id of timeSlotIds) {
+    if (!seenCustom.has(id) && isCustomSlotId(id)) {
+      const parsed = parseCustomSlotId(id);
+      if (parsed) {
+        seenCustom.add(id);
+        customs.push(parsed);
+      }
+    }
+  }
+  const selected = [...presets, ...customs].sort((a, b) =>
+    a.startTime.localeCompare(b.startTime) || a.endTime.localeCompare(b.endTime)
   );
   if (selected.length === 0) {
     return { slots: [], startTime: '00:00', endTime: '00:00', totalHours: 0 };
   }
+  let maxEnd = selected[0].endTime;
+  for (const s of selected) {
+    if (s.endTime > maxEnd) maxEnd = s.endTime;
+  }
+  const totalHours = Math.round(selected.reduce((sum, s) => sum + s.durationHrs, 0) * 100) / 100;
   return {
     slots: selected,
     startTime: selected[0].startTime,
-    endTime: selected[selected.length - 1].endTime,
-    totalHours: selected.reduce((sum, s) => sum + s.durationHrs, 0),
+    endTime: maxEnd,
+    totalHours,
   };
 }
 

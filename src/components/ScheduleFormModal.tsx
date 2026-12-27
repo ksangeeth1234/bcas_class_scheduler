@@ -37,11 +37,15 @@ import {
   calculateLecturerMonthlyWorkload,
   checkScheduleConflict,
   formatDateDisplay,
+  formatDurationCompact,
   getDayName,
   getHallAvailabilityForSlot,
   getSlotWindow,
+  isCustomSlotId,
   offsetWeeks,
+  parseCustomSlotId,
   suggestFreeHallsForSlot,
+  timeToMinutes,
   todayISO,
   weekOfMonth,
 } from '../lib/schedulerEngine';
@@ -53,6 +57,12 @@ import {
   saveScheduleWithRecurrence,
 } from '../lib/firestoreService';
 import { ComboboxOption, SearchableCombobox } from './SearchableCombobox';
+import {
+  ManualSlotDraft,
+  ManualTimeSlotEditor,
+  createManualSlotDraft,
+  draftsToCustomSlotIds,
+} from './ManualTimeSlotEditor';
 
 export type ScheduleModalMode = 'add' | 'edit' | 'reschedule';
 
@@ -122,6 +132,12 @@ export function ScheduleFormModal({
   const [rescheduleToDate, setRescheduleToDate] = useState(() => addDays(todayISO(), 1));
   const [rescheduleToSlotIds, setRescheduleToSlotIds] = useState<string[]>([]);
   const [rescheduleToClassroomId, setRescheduleToClassroomId] = useState('');
+
+  // Manual Time Slots
+  const [manualSlotsOpen, setManualSlotsOpen] = useState(false);
+  const [manualSlots, setManualSlots] = useState<ManualSlotDraft[]>([]);
+  const [rescheduleManualOpen, setRescheduleManualOpen] = useState(false);
+  const [rescheduleManualSlots, setRescheduleManualSlots] = useState<ManualSlotDraft[]>([]);
 
   // Inline Add New Lecturer
   const [showAddLecturer, setShowAddLecturer] = useState(false);
@@ -197,10 +213,27 @@ export function ScheduleFormModal({
     if ((mode === 'edit' || mode === 'reschedule') && initialSchedule) {
       const targetSlots = getSlotsForDate(initialSchedule.scheduleDate);
       setScheduleDate(initialSchedule.scheduleDate);
-      const validIds = initialSchedule.timeSlotIds.filter((id) =>
+      const validPresetIds = initialSchedule.timeSlotIds.filter((id) =>
         targetSlots.some((ts) => ts.id === id)
       );
-      setTimeSlotIds(validIds.length > 0 ? validIds : [targetSlots[0].id]);
+      const savedManualDrafts: ManualSlotDraft[] = [];
+      for (const id of initialSchedule.timeSlotIds) {
+        if (isCustomSlotId(id)) {
+          const parsed = parseCustomSlotId(id);
+          if (parsed) {
+            savedManualDrafts.push(createManualSlotDraft(parsed.startTime, parsed.endTime));
+          }
+        }
+      }
+      setManualSlots(savedManualDrafts);
+      setManualSlotsOpen(savedManualDrafts.length > 0);
+      setRescheduleManualSlots([]);
+      setRescheduleManualOpen(false);
+      setTimeSlotIds(
+        validPresetIds.length > 0 || savedManualDrafts.length > 0
+          ? validPresetIds
+          : [targetSlots[0].id]
+      );
       setLecturerId(initialSchedule.lecturerId);
       setCoLecturerId(initialSchedule.coLecturerId || '');
       setSubjectText(initialSchedule.subjectLabel || '');
@@ -215,6 +248,10 @@ export function ScheduleFormModal({
       const date = prefill?.date || todayISO();
       const targetSlots = getSlotsForDate(date);
       setScheduleDate(date);
+      setManualSlots([]);
+      setManualSlotsOpen(false);
+      setRescheduleManualSlots([]);
+      setRescheduleManualOpen(false);
       setTimeSlotIds(
         prefill?.slotId && targetSlots.some((ts) => ts.id === prefill.slotId)
           ? [prefill.slotId]
@@ -233,14 +270,30 @@ export function ScheduleFormModal({
     }
   }, [open, mode, initialSchedule, prefill]);
 
+  const customSlotIds = useMemo(() => draftsToCustomSlotIds(manualSlots), [manualSlots]);
+  const rescheduleCustomSlotIds = useMemo(
+    () => draftsToCustomSlotIds(rescheduleManualSlots),
+    [rescheduleManualSlots]
+  );
+
+  const effectiveTimeSlotIds = useMemo(
+    () => Array.from(new Set([...timeSlotIds, ...customSlotIds])).slice(0, 12),
+    [timeSlotIds, customSlotIds]
+  );
+  const effectiveRescheduleSlotIds = useMemo(
+    () => Array.from(new Set([...rescheduleToSlotIds, ...rescheduleCustomSlotIds])).slice(0, 12),
+    [rescheduleToSlotIds, rescheduleCustomSlotIds]
+  );
+
   // Reset slot selections if user switches between Weekday / Saturday / Sunday
   useEffect(() => {
     if (!open) return;
     setTimeSlotIds((prev) => {
       const valid = prev.filter((id) => daySlots.some((s) => s.id === id));
-      return valid.length > 0 ? valid : [daySlots[0].id];
+      if (valid.length > 0 || customSlotIds.length > 0) return valid;
+      return [daySlots[0].id];
     });
-  }, [daySlots, open]);
+  }, [daySlots, open, customSlotIds.length]);
 
   // Keep reschedule target date & slots valid when toggling Rescheduled status
   useEffect(() => {
@@ -254,11 +307,20 @@ export function ScheduleFormModal({
     if (!open) return;
     setRescheduleToSlotIds((prev) => {
       const valid = prev.filter((id) => rescheduleTargetSlots.some((s) => s.id === id));
-      return valid.length > 0 ? valid : [rescheduleTargetSlots[0].id];
+      if (valid.length > 0 || rescheduleCustomSlotIds.length > 0) return valid;
+      return [rescheduleTargetSlots[0].id];
     });
-  }, [rescheduleTargetSlots, open]);
+  }, [rescheduleTargetSlots, open, rescheduleCustomSlotIds.length]);
 
-  const slotWindow = useMemo(() => getSlotWindow(timeSlotIds), [timeSlotIds]);
+  const presetSlotWindow = useMemo(() => getSlotWindow(timeSlotIds), [timeSlotIds]);
+  const reschedulePresetWindow = useMemo(
+    () => getSlotWindow(rescheduleToSlotIds),
+    [rescheduleToSlotIds]
+  );
+  const slotWindow = useMemo(
+    () => getSlotWindow(effectiveTimeSlotIds),
+    [effectiveTimeSlotIds]
+  );
   const dayName = useMemo(() => getDayName(scheduleDate), [scheduleDate]);
   const weekNum = useMemo(() => weekOfMonth(scheduleDate), [scheduleDate]);
 
@@ -289,11 +351,11 @@ export function ScheduleFormModal({
   }, [selectedRoom, enrolledStudents]);
 
   const roomAvailabilityMap = useMemo(() => {
-    const list = getHallAvailabilityForSlot(classrooms, schedules, scheduleDate, timeSlotIds);
+    const list = getHallAvailabilityForSlot(classrooms, schedules, scheduleDate, effectiveTimeSlotIds);
     const map = new Map<string, (typeof list)[number]>();
     for (const r of list) map.set(r.classroom.facilityId, r);
     return map;
-  }, [classrooms, schedules, scheduleDate, timeSlotIds]);
+  }, [classrooms, schedules, scheduleDate, effectiveTimeSlotIds]);
 
   const lecturerOptions: ComboboxOption[] = useMemo(() => {
     const opts: ComboboxOption[] = [];
@@ -346,7 +408,7 @@ export function ScheduleFormModal({
       checkScheduleConflict({
         schedules,
         date: scheduleDate,
-        timeSlotIds,
+        timeSlotIds: effectiveTimeSlotIds,
         lecturerId,
         coLecturerId: coLecturerId && coLecturerId !== lecturerId ? coLecturerId : undefined,
         classroomId: classType === 'Online' && !classroomId ? undefined : classroomId || undefined,
@@ -357,7 +419,7 @@ export function ScheduleFormModal({
     [
       schedules,
       scheduleDate,
-      timeSlotIds,
+      effectiveTimeSlotIds,
       lecturerId,
       coLecturerId,
       classroomId,
@@ -373,7 +435,7 @@ export function ScheduleFormModal({
       checkScheduleConflict({
         schedules,
         date: rescheduleToDate,
-        timeSlotIds: rescheduleToSlotIds,
+        timeSlotIds: effectiveRescheduleSlotIds,
         lecturerId,
         coLecturerId: coLecturerId && coLecturerId !== lecturerId ? coLecturerId : undefined,
         classroomId:
@@ -387,7 +449,7 @@ export function ScheduleFormModal({
     [
       schedules,
       rescheduleToDate,
-      rescheduleToSlotIds,
+      effectiveRescheduleSlotIds,
       lecturerId,
       coLecturerId,
       rescheduleToClassroomId,
@@ -407,7 +469,7 @@ export function ScheduleFormModal({
       classrooms,
       schedules,
       scheduleDate,
-      timeSlotIds,
+      effectiveTimeSlotIds,
       enrolledStudents,
       selectedLecturer?.department,
       initialSchedule?.id
@@ -419,7 +481,7 @@ export function ScheduleFormModal({
     classrooms,
     schedules,
     scheduleDate,
-    timeSlotIds,
+    effectiveTimeSlotIds,
     enrolledStudents,
     selectedLecturer?.department,
     initialSchedule?.id,
@@ -529,8 +591,19 @@ export function ScheduleFormModal({
       setFormError('Please select a schedule date.');
       return false;
     }
-    if (timeSlotIds.length === 0) {
-      setFormError('Please select at least one time slot.');
+    const hasInvalidManual = manualSlots.some(
+      (d) => !d.startTime || !d.endTime || timeToMinutes(d.endTime) <= timeToMinutes(d.startTime)
+    );
+    if (manualSlots.length > 0 && hasInvalidManual) {
+      setFormError('Each manual time slot must have an end time later than its start time.');
+      return false;
+    }
+    if (effectiveTimeSlotIds.length === 0) {
+      setFormError('Please select at least one preset time slot or add a manual time slot.');
+      return false;
+    }
+    if (slotWindow.totalHours > 16) {
+      setFormError('Total scheduled duration cannot exceed 16 hours per session.');
       return false;
     }
     if (!lecturerId) {
@@ -546,8 +619,20 @@ export function ScheduleFormModal({
         setFormError('Please choose the new reschedule date.');
         return false;
       }
-      if (rescheduleToSlotIds.length === 0) {
+      const hasInvalidRescheduleManual = rescheduleManualSlots.some(
+        (d) => !d.startTime || !d.endTime || timeToMinutes(d.endTime) <= timeToMinutes(d.startTime)
+      );
+      if (rescheduleManualSlots.length > 0 && hasInvalidRescheduleManual) {
+        setFormError('Each manual time slot on the rescheduled date must have a valid start and end time.');
+        return false;
+      }
+      if (effectiveRescheduleSlotIds.length === 0) {
         setFormError('Please select at least one time slot for the new reschedule date.');
+        return false;
+      }
+      const reWin = getSlotWindow(effectiveRescheduleSlotIds);
+      if (reWin.totalHours > 16) {
+        setFormError('Total duration on the rescheduled date cannot exceed 16 hours.');
         return false;
       }
       if (rescheduleConflict.hasConflict) {
@@ -572,7 +657,7 @@ export function ScheduleFormModal({
           uid,
           original: initialSchedule,
           newDate: scheduleDate,
-          newTimeSlotIds: timeSlotIds,
+          newTimeSlotIds: effectiveTimeSlotIds,
           newClassroomId: classroomId || initialSchedule.classroomId,
           reason: rescheduleReason,
           notes,
@@ -584,7 +669,7 @@ export function ScheduleFormModal({
           uid,
           original: initialSchedule,
           newDate: rescheduleToDate,
-          newTimeSlotIds: rescheduleToSlotIds,
+          newTimeSlotIds: effectiveRescheduleSlotIds,
           newClassroomId: rescheduleToClassroomId || classroomId || initialSchedule.classroomId,
           reason: rescheduleReason || 'Rescheduled by administrator',
           notes,
@@ -597,9 +682,9 @@ export function ScheduleFormModal({
         await createRescheduledScheduleWithHistory({
           uid,
           originalDate: scheduleDate,
-          originalTimeSlotIds: timeSlotIds,
+          originalTimeSlotIds: effectiveTimeSlotIds,
           newDate: rescheduleToDate,
-          newTimeSlotIds: rescheduleToSlotIds,
+          newTimeSlotIds: effectiveRescheduleSlotIds,
           lecturerId,
           coLecturerId: coLecturerId && coLecturerId !== lecturerId ? coLecturerId : '',
           subjectLabel: subjectText.trim(),
@@ -619,7 +704,7 @@ export function ScheduleFormModal({
         const payload: ScheduleFormPayload = {
           id: mode === 'edit' ? initialSchedule?.id : undefined,
           scheduleDate,
-          timeSlotIds,
+          timeSlotIds: effectiveTimeSlotIds,
           lecturerId,
           coLecturerId: coLecturerId && coLecturerId !== lecturerId ? coLecturerId : '',
           subjectId: matchedSubject?.id || '',
@@ -791,7 +876,8 @@ export function ScheduleFormModal({
                   </span>
                 </label>
                 <span className="text-xs font-semibold text-[#1e3a5f] font-mono tabular-nums">
-                  Total: {slotWindow.totalHours.toFixed(1)} hrs
+                  Total: {slotWindow.totalHours.toFixed(2).replace(/\.00$/, '.0')} hrs
+                  {slotWindow.totalHours > 0 ? ` (${formatDurationCompact(slotWindow.totalHours)})` : ''}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -820,6 +906,15 @@ export function ScheduleFormModal({
                   );
                 })}
               </div>
+
+              <ManualTimeSlotEditor
+                open={manualSlotsOpen}
+                onToggleOpen={() => setManualSlotsOpen((v) => !v)}
+                drafts={manualSlots}
+                onChange={setManualSlots}
+                presetHours={presetSlotWindow.totalHours}
+                maxSlotsAllowed={Math.max(1, 12 - timeSlotIds.length)}
+              />
             </div>
           </div>
 
@@ -1305,6 +1400,16 @@ export function ScheduleFormModal({
                       );
                     })}
                   </div>
+
+                  <ManualTimeSlotEditor
+                    open={rescheduleManualOpen}
+                    onToggleOpen={() => setRescheduleManualOpen((v) => !v)}
+                    drafts={rescheduleManualSlots}
+                    onChange={setRescheduleManualSlots}
+                    presetHours={reschedulePresetWindow.totalHours}
+                    maxSlotsAllowed={Math.max(1, 12 - rescheduleToSlotIds.length)}
+                    accent="amber"
+                  />
                 </div>
 
                 <div>
@@ -1321,7 +1426,7 @@ export function ScheduleFormModal({
                   />
                 </div>
 
-                {lecturerId && rescheduleToSlotIds.length > 0 && rescheduleToDate && (
+                {lecturerId && effectiveRescheduleSlotIds.length > 0 && rescheduleToDate && (
                   rescheduleConflict.hasConflict ? (
                     <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-800 space-y-1">
                       {rescheduleConflict.messages.map((m, idx) => (
@@ -1563,7 +1668,7 @@ export function ScheduleFormModal({
           </div>
 
           {/* Live Conflict Result */}
-          {!isStatusRescheduled && lecturerId && timeSlotIds.length > 0 && scheduleDate && (
+          {!isStatusRescheduled && lecturerId && effectiveTimeSlotIds.length > 0 && scheduleDate && (
             conflict.hasConflict ? (
               <div className="p-4 rounded-xl bg-red-50 border border-red-200 space-y-2.5">
                 <div className="flex items-start gap-2 text-xs font-semibold text-red-800">

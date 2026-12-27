@@ -119,6 +119,7 @@ export function TimetableImportView({
   // Commit state
   const [committing, setCommitting] = useState(false);
   const [commitProgress, setCommitProgress] = useState<ImportCommitProgress | null>(null);
+  const [commitError, setCommitError] = useState('');
   const [lastResult, setLastResult] = useState<ImportCommitResult | null>(null);
 
   const groupedLecturers = useMemo(() => getGroupedLecturers(lecturers), [lecturers]);
@@ -368,16 +369,42 @@ export function TimetableImportView({
     }
   };
 
+  const formatFriendlyCommitError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err ?? 'Failed to import schedules.');
+    if (raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as {
+          error?: string;
+          path?: string;
+          authInfo?: { email?: string; emailVerified?: boolean };
+        };
+        const base = parsed.error || 'Firestore write rejected.';
+        if (base.toLowerCase().includes('permission')) {
+          return `Database permission denied (${parsed.path || 'schedules'}). Make sure your signed-in account (${parsed.authInfo?.email || 'current user'}) has Admin access and verified email.`;
+        }
+        return `Database write failed (${parsed.path || 'schedules'}): ${base}`;
+      } catch {
+        return raw;
+      }
+    }
+    return raw;
+  };
+
   const handleCommit = async () => {
+    setCommitError('');
     if (stats.included === 0) {
-      onToast('Select at least one class row to import.', 'error');
+      const msg = 'Select at least one class row to import.';
+      setCommitError(msg);
+      onToast(msg, 'error');
       return;
     }
     if (stats.hasBlockingIssues) {
-      onToast(
-        'Please resolve missing lecturers, halls, or invalid time ranges before importing.',
-        'error'
-      );
+      const msg =
+        'Please resolve missing lecturers, halls, or invalid time ranges before importing.';
+      setCommitError(msg);
+      setFilterUnmatchedOnly(true);
+      setActiveTab('active');
+      onToast(msg, 'error');
       return;
     }
     setCommitting(true);
@@ -406,19 +433,30 @@ export function TimetableImportView({
       });
 
       setLastResult(result);
-      setImportedDays((prev) => ({
-        ...prev,
-        [selectedDay]: (prev[selectedDay] ?? 0) + result.createdSchedules,
-      }));
+      if (result.createdSchedules > 0) {
+        setImportedDays((prev) => ({
+          ...prev,
+          [selectedDay]: (prev[selectedDay] ?? 0) + result.createdSchedules,
+        }));
+      }
       await onRefresh();
-      onToast(
-        `Imported ${result.createdSchedules} schedule${result.createdSchedules === 1 ? '' : 's'}${
-          result.createdModules > 0 ? `, auto-created ${result.createdModules} new module(s)` : ''
-        }${result.skippedConflicts > 0 ? `, skipped ${result.skippedConflicts} conflict(s)` : ''}.`,
-        'success'
-      );
+      if (result.createdSchedules === 0 && result.skippedConflicts > 0) {
+        onToast(
+          `0 schedules saved — all ${result.skippedConflicts} slot(s) already existed or conflicted on those dates.`,
+          'error'
+        );
+      } else {
+        onToast(
+          `Imported ${result.createdSchedules} schedule${result.createdSchedules === 1 ? '' : 's'}${
+            result.createdModules > 0 ? `, auto-created ${result.createdModules} new module(s)` : ''
+          }${result.skippedConflicts > 0 ? `, skipped ${result.skippedConflicts} conflict(s)` : ''}.`,
+          'success'
+        );
+      }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to import schedules.', 'error');
+      const friendly = formatFriendlyCommitError(err);
+      setCommitError(friendly);
+      onToast(friendly, 'error');
     } finally {
       setCommitting(false);
     }
@@ -677,13 +715,48 @@ export function TimetableImportView({
         </div>
       </div>
 
+      {/* Persistent Commit Error Banner */}
+      {commitError && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 flex items-start justify-between gap-3 text-xs text-red-900">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4.5 h-4.5 text-red-700 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">Could not feed data to Firebase</div>
+              <div className="mt-0.5 break-words">{commitError}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCommitError('')}
+            className="p-1 text-red-600 hover:text-red-900 shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Commit Result Banner */}
       {lastResult && (
-        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
+        <div
+          className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+            lastResult.createdSchedules === 0 && lastResult.skippedConflicts > 0
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
           <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="w-4.5 h-4.5 text-emerald-700 shrink-0 mt-0.5" />
+            {lastResult.createdSchedules === 0 && lastResult.skippedConflicts > 0 ? (
+              <AlertTriangle className="w-4.5 h-4.5 text-amber-700 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-4.5 h-4.5 text-emerald-700 shrink-0 mt-0.5" />
+            )}
             <div>
-              <div className="font-bold">Timetable feed completed for {selectedDay}</div>
+              <div className="font-bold">
+                {lastResult.createdSchedules === 0 && lastResult.skippedConflicts > 0
+                  ? `No new schedules saved for ${selectedDay}`
+                  : `Timetable feed completed for ${selectedDay}`}
+              </div>
               <div className="mt-0.5">
                 Created <strong>{lastResult.createdSchedules}</strong> schedule record{lastResult.createdSchedules === 1 ? '' : 's'}
                 {lastResult.createdModules > 0 && (
@@ -699,8 +772,10 @@ export function TimetableImportView({
               </div>
             </div>
           </div>
-          <span className="text-[11px] font-medium text-emerald-800">
-            Select the next day tab above to continue importing Tuesday–Sunday.
+          <span className="text-[11px] font-medium opacity-80">
+            {lastResult.createdSchedules === 0 && lastResult.skippedConflicts > 0
+              ? 'These slots already exist or overlap on the selected date(s).'
+              : 'Select the next day tab above to continue importing Tuesday–Sunday.'}
           </span>
         </div>
       )}
@@ -1047,14 +1122,28 @@ export function TimetableImportView({
                 </span>
               )}
               {stats.missingLecturer > 0 && (
-                <span className="text-amber-800 font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('active');
+                    setFilterUnmatchedOnly(true);
+                  }}
+                  className="text-amber-800 font-semibold underline hover:text-amber-950"
+                >
                   · {stats.missingLecturer} unmatched lecturer{stats.missingLecturer === 1 ? '' : 's'}
-                </span>
+                </button>
               )}
               {stats.missingHall > 0 && (
-                <span className="text-amber-800 font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('active');
+                    setFilterUnmatchedOnly(true);
+                  }}
+                  className="text-amber-800 font-semibold underline hover:text-amber-950"
+                >
                   · {stats.missingHall} unmatched hall{stats.missingHall === 1 ? '' : 's'}
-                </span>
+                </button>
               )}
               {stats.invalidTime > 0 && (
                 <span className="text-red-700 font-semibold">

@@ -181,16 +181,21 @@ export function ScheduleFormModal({
   const groupedLecturers = useMemo(() => getGroupedLecturers(lecturers), [lecturers]);
 
   const subjectCatalog = useMemo(() => {
-    const items: Array<{ id: string; label: string }> = subjects.map((s) => ({
-      id: s.id,
-      label: `${s.subjectCode} - ${s.subjectName}`,
-    }));
-    const existingLabels = new Set(items.map((i) => i.label.toLowerCase()));
+    const items: Array<{ id: string; label: string }> = [];
+    const existingLabels = new Set<string>();
+    for (const s of subjects) {
+      const label = `${s.subjectCode} - ${s.subjectName}`.trim();
+      const key = label.toLowerCase();
+      if (!label || existingLabels.has(key)) continue;
+      existingLabels.add(key);
+      items.push({ id: s.id, label });
+    }
     for (const d of DEFAULT_SUBJECT_SUGGESTIONS) {
-      const label = `${d.code} - ${d.name}`;
-      if (!existingLabels.has(label.toLowerCase())) {
-        items.push({ id: '', label });
-      }
+      const label = `${d.code} - ${d.name}`.trim();
+      const key = label.toLowerCase();
+      if (!label || existingLabels.has(key)) continue;
+      existingLabels.add(key);
+      items.push({ id: '', label });
     }
     return items;
   }, [subjects]);

@@ -235,12 +235,12 @@ export async function fetchAllCampusData(
 
   try {
     const [sSnap, subSnap, rSnap, lSnap, crSnap, hSnap] = await Promise.all([
-      getDocs(scope(SCHEDULES_COL, 500)),
-      getDocs(scope(SUBJECTS_COL, 200)),
-      getDocs(scope(CLASSROOM_SETTINGS_COL, 100)),
-      getDocs(scope(CUSTOM_LECTURERS_COL, 200)),
-      getDocs(scope(CUSTOM_CLASSROOMS_COL, 100)),
-      getDocs(scope(HISTORY_COL, 200)),
+      getDocs(scope(SCHEDULES_COL, 5000)),
+      getDocs(scope(SUBJECTS_COL, 1000)),
+      getDocs(scope(CLASSROOM_SETTINGS_COL, 300)),
+      getDocs(scope(CUSTOM_LECTURERS_COL, 500)),
+      getDocs(scope(CUSTOM_CLASSROOMS_COL, 300)),
+      getDocs(scope(HISTORY_COL, 1000)),
     ]);
     schedules = sSnap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<ScheduleDoc, 'id'>) }))

@@ -983,23 +983,31 @@ export async function commitImportedSchedules(params: {
     subjectByNorm.set(normalizeText(`${s.subjectCode} - ${s.subjectName}`), s);
   }
 
-  const newSubjectsToWrite: Array<{ id: string; code: string; name: string; dept: string; norm: string }> = [];
+  const newSubjectsToWrite: Array<{ id: string; code: string; name: string; dept: string; norm: string; codeNorm: string }> = [];
   for (const r of activeRows) {
     const rawMod = r.moduleLabel.trim();
     if (!rawMod || r.matchedSubjectId) continue;
     const norm = normalizeText(rawMod);
-    if (subjectByNorm.has(norm) || newSubjectsToWrite.some((x) => x.norm === norm)) continue;
     const cleanCode =
       rawMod
         .replace(/[^a-zA-Z0-9\s\-_]/g, '')
         .trim()
         .slice(0, 24) || 'MOD';
+    const codeNorm = normalizeText(cleanCode);
+    if (
+      subjectByNorm.has(norm) ||
+      subjectByNorm.has(codeNorm) ||
+      newSubjectsToWrite.some((x) => x.norm === norm || x.codeNorm === codeNorm)
+    ) {
+      continue;
+    }
     newSubjectsToWrite.push({
       id: makeSafeId('sub'),
       code: cleanCode,
       name: rawMod.slice(0, 140),
       dept: (r.department || 'Unassigned').slice(0, 80),
       norm,
+      codeNorm,
     });
   }
 
@@ -1021,13 +1029,16 @@ export async function commitImportedSchedules(params: {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        subjectByNorm.set(ns.norm, {
+        const createdSub: SubjectDoc = {
           id: ns.id,
           ownerId: uid,
           subjectCode: ns.code,
           subjectName: ns.name,
           department: ns.dept,
-        });
+        };
+        subjectByNorm.set(ns.norm, createdSub);
+        subjectByNorm.set(ns.codeNorm, createdSub);
+        subjectByNorm.set(normalizeText(`${ns.code} - ${ns.name}`), createdSub);
         sOps++;
         createdModules++;
       }
@@ -1098,33 +1109,57 @@ export async function commitImportedSchedules(params: {
 
         const dt = parseLocalDate(dateStr);
         const schId = makeSafeId('sch');
+        const safeStart = isValidHHMM(row.startTime) ? row.startTime : '08:15';
+        const safeEnd = isValidHHMM(row.endTime) ? row.endTime : '09:15';
+        const rawSlots = Array.isArray(row.timeSlotIds)
+          ? row.timeSlotIds.filter((x) => typeof x === 'string' && x.trim().length > 0).slice(0, 12)
+          : [];
+        const safeSlots =
+          rawSlots.length > 0 ? rawSlots : [makeCustomSlotId(safeStart, safeEnd)];
+        const safeHours = Number.isFinite(row.totalHours)
+          ? Math.max(0.1, Math.min(16, Math.round(row.totalHours * 100) / 100))
+          : 1;
+        const safeEnrolled = Number.isFinite(row.enrolledStudents)
+          ? Math.max(0, Math.min(1000, Math.round(row.enrolledStudents)))
+          : 25;
+        const safeCap = Number.isFinite(hallCap)
+          ? Math.max(0, Math.min(1000, Math.round(hallCap)))
+          : 0;
+        const safeLecId = lec.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'LEC0001';
+        const safeRoomId = roomId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+        const safeSubId = (subDoc?.id ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+        const safeSeriesId = seriesId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+        const safeDayName = DAYS_OF_WEEK.includes(getDayName(dateStr) as (typeof DAYS_OF_WEEK)[number])
+          ? getDayName(dateStr)
+          : 'Monday';
+
         batch.set(doc(db, 'schedules', schId), {
           ownerId: uid,
           scheduleDate: dateStr,
           scheduleMonth: dt.getMonth() + 1,
           scheduleYear: dt.getFullYear(),
-          weekNumber: weekOfMonth(dateStr),
-          dayName: getDayName(dateStr),
-          timeSlotIds: row.timeSlotIds.slice(0, 12),
-          startTime: row.startTime,
-          endTime: row.endTime,
-          totalHours: Math.max(0.1, Math.min(16, row.totalHours)),
-          lecturerId: lec.id.slice(0, 64),
-          lecturerName: lec.name.slice(0, 120),
+          weekNumber: Math.max(1, Math.min(6, weekOfMonth(dateStr))),
+          dayName: safeDayName,
+          timeSlotIds: safeSlots,
+          startTime: safeStart,
+          endTime: safeEnd,
+          totalHours: safeHours,
+          lecturerId: safeLecId,
+          lecturerName: (lec.name || safeLecId).slice(0, 120),
           coLecturerId: '',
           coLecturerName: '',
           department: (lec.department || 'Unassigned').slice(0, 80),
-          subjectId: (subDoc?.id ?? '').slice(0, 128),
-          subjectLabel: (row.moduleLabel || row.rawText).slice(0, 180),
+          subjectId: safeSubId,
+          subjectLabel: (row.moduleLabel || row.rawText || 'Class').slice(0, 180),
           batchName: (row.batchName || '').slice(0, 80),
-          classroomId: roomId.slice(0, 64),
+          classroomId: safeRoomId,
           classroomName: roomName.slice(0, 120),
-          enrolledStudents: Math.max(0, Math.min(1000, row.enrolledStudents)),
-          hallCapacity: Math.max(0, Math.min(1000, hallCap)),
-          classType: row.classType,
+          enrolledStudents: safeEnrolled,
+          hallCapacity: safeCap,
+          classType: row.classType === 'Online' || row.classType === 'Hybrid' ? row.classType : 'Physical',
           status: 'Scheduled',
           notes: (row.notes || '').slice(0, 500),
-          seriesId: seriesId.slice(0, 80),
+          seriesId: safeSeriesId,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });

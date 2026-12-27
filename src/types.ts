@@ -273,5 +273,6 @@ export type AppView =
   | 'import-timetable'
   | 'reschedules'
   | 'reports'
+  | 'utilization'
   | 'backup'
   | 'staff';

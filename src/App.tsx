@@ -36,6 +36,7 @@ import { AutoSchedulerView } from './components/AutoSchedulerView';
 import { TimetableImportView } from './components/TimetableImportView';
 import { RescheduleHistoryView } from './components/RescheduleHistoryView';
 import { ReportsView } from './components/ReportsView';
+import { UtilizationReportView } from './components/UtilizationReportView';
 import { BackupRestoreView } from './components/BackupRestoreView';
 import { StaffDirectoryView } from './components/StaffDirectoryView';
 import { ScheduleFormModal, ScheduleModalMode } from './components/ScheduleFormModal';
@@ -116,6 +117,7 @@ function SchedulerWorkspace() {
             prev === 'auto-scheduler' ||
             prev === 'import-timetable' ||
             prev === 'reports' ||
+            prev === 'utilization' ||
             prev === 'reschedules' ||
             prev === 'backup'
               ? 'dashboard'
@@ -418,6 +420,14 @@ function SchedulerWorkspace() {
               history={history}
               lecturers={lecturers}
               classrooms={classrooms}
+              onToast={showToast}
+            />
+          )}
+
+          {activeView === 'utilization' && access.canEdit && (
+            <UtilizationReportView
+              schedules={schedules}
+              lecturers={lecturers}
               onToast={showToast}
             />
           )}

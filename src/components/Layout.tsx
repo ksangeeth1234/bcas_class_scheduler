@@ -21,9 +21,12 @@ import {
   DatabaseBackup,
   FileUp,
   PieChart,
+  UserCheck,
 } from 'lucide-react';
 import { AppView, UserRole } from '../types';
 import { TopSyncBeam } from './SmartLoader';
+import { PWAInstallButton } from './PWAInstallButton';
+import { APP_VERSION } from '../lib/appVersion';
 
 interface LayoutProps {
   activeView: AppView;
@@ -47,6 +50,7 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboar
   { id: 'schedules', label: 'All Schedules', icon: ClipboardList },
   { id: 'display', label: 'Floor Display', icon: Monitor },
   { id: 'halls', label: 'Halls & Seats', icon: Building2 },
+  { id: 'lecturer-finder', label: 'Lecturer Slots', icon: UserCheck },
   { id: 'auto-scheduler', label: 'Auto-Schedule', icon: Wand2 },
   { id: 'import-timetable', label: 'Smart Import', icon: FileUp },
   { id: 'reschedules', label: 'Reschedule History', icon: History },
@@ -63,6 +67,7 @@ const VIEW_LABELS: Record<AppView, string> = {
   schedules: 'Schedules / All Scheduled Classes',
   display: 'Ground Floor Display / Live Hall Matrix',
   halls: 'Facilities / Lecture Halls & Seat Availability',
+  'lecturer-finder': 'Availability / Panda Lecturer Slot Finder',
   'auto-scheduler': 'Scheduling / Automatic Conflict-Free Planner',
   'import-timetable': 'ChronoBCAS / Smart Timetable PDF & Excel Import',
   reschedules: 'Admin / Reschedule History & Conducted Tracker',
@@ -126,10 +131,20 @@ export function Layout({
           <button
             type="button"
             onClick={() => handleNav('dashboard')}
-            className="text-left whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
           >
-            <div className="text-base font-bold text-white tracking-tight" style={{ fontFamily: 'var(--font-display)' }}>
-              BCAS Scheduler
+            <img
+              src="/pwa-192x192.png"
+              alt="BCAS Scheduler"
+              className="w-8 h-8 rounded-lg object-cover shrink-0 ring-1 ring-white/20"
+            />
+            <div className="leading-tight">
+              <div className="text-sm font-bold text-white tracking-tight" style={{ fontFamily: 'var(--font-display)' }}>
+                BCAS Scheduler
+              </div>
+              <div className="text-[10px] font-mono text-sky-200/80">
+                v{APP_VERSION}
+              </div>
             </div>
           </button>
           <button
@@ -164,7 +179,8 @@ export function Layout({
         </nav>
 
         <div className="p-4 border-t border-white/10 space-y-2.5">
-          <div className="flex items-center gap-3 min-w-0">
+          <PWAInstallButton variant="sidebar" />
+          <div className="flex items-center gap-3 min-w-0 pt-1">
             <div className="w-8 h-8 rounded-full bg-white/15 text-white flex items-center justify-center text-xs font-bold shrink-0">
               {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
             </div>
@@ -217,6 +233,7 @@ export function Layout({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton variant="header" />
             <button
               type="button"
               onClick={onRefresh}
@@ -251,7 +268,10 @@ export function Layout({
         </main>
 
         <footer className="py-4 px-6 lg:px-8 border-t border-slate-200 bg-white flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <span>BCAS City Campus Colombo · Resource & Class Scheduling System</span>
+          <span>
+            BCAS City Campus Colombo · Resource &amp; Class Scheduling System ·{' '}
+            <span className="font-mono font-semibold text-slate-700">v{APP_VERSION}</span>
+          </span>
           <span>
             Developed by <strong className="font-semibold text-slate-700">Kavindu Sangeeth Silpage</strong> · © 2026
           </span>

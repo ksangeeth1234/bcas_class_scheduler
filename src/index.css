@@ -98,6 +98,55 @@
   animation: bcas-core-breath 2.2s ease-in-out infinite;
 }
 
+@keyframes bcas-panda-bob {
+  0%, 100% {
+    transform: translateY(0px) rotate(-2deg);
+  }
+  25% {
+    transform: translateY(-7px) rotate(1.5deg);
+  }
+  50% {
+    transform: translateY(-2px) rotate(3deg);
+  }
+  75% {
+    transform: translateY(-8px) rotate(-1deg);
+  }
+}
+
+@keyframes bcas-panda-shadow {
+  0%, 100% {
+    transform: scaleX(1);
+    opacity: 0.22;
+  }
+  50% {
+    transform: scaleX(0.76);
+    opacity: 0.11;
+  }
+}
+
+@keyframes bcas-panda-scan {
+  0%, 100% {
+    transform: translateY(0px);
+    opacity: 0.15;
+  }
+  50% {
+    transform: translateY(138px);
+    opacity: 0.85;
+  }
+}
+
+.bcas-panda-bob {
+  animation: bcas-panda-bob 1.9s ease-in-out infinite;
+}
+
+.bcas-panda-shadow {
+  animation: bcas-panda-shadow 1.9s ease-in-out infinite;
+}
+
+.bcas-panda-scan {
+  animation: bcas-panda-scan 1.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

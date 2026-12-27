@@ -15,6 +15,8 @@ import {
 import { auth, googleProvider, resolveLoginEmail } from '../lib/firebase';
 import { BCAS_CLASSROOMS_BASE, BCAS_LECTURERS, ALL_DEPARTMENTS } from '../data/bcasDirectory';
 import { InlineSmartSpinner } from './SmartLoader';
+import { PWAInstallButton } from './PWAInstallButton';
+import { APP_VERSION } from '../lib/appVersion';
 
 function mapAuthError(err: unknown): string {
   const code =
@@ -88,21 +90,26 @@ export function AuthGate() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      <header className="h-16 bg-white border-b border-slate-200 px-6 lg:px-10 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#1e3a5f] text-white flex items-center justify-center shrink-0">
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <path d="M12 2L20 7V17L12 22L4 17V7L12 2Z" strokeLinejoin="round" />
-              <circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none" />
-            </svg>
+      <header className="h-16 bg-white border-b border-slate-200 px-6 lg:px-10 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/pwa-192x192.png"
+            alt="BCAS Campus Scheduler"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 shadow-sm"
+          />
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="text-lg font-bold tracking-tight text-[#1e3a5f] whitespace-nowrap shrink-0"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              BCAS Campus Scheduler
+            </span>
+            <span className="hidden sm:inline-block text-[10px] font-mono font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+              v{APP_VERSION}
+            </span>
           </div>
-          <span
-            className="text-lg font-bold tracking-tight text-[#1e3a5f] whitespace-nowrap shrink-0"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
-            BCAS Campus Scheduler
-          </span>
         </div>
+        <PWAInstallButton variant="auth" />
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-12">
@@ -300,7 +307,7 @@ export function AuthGate() {
       </main>
 
       <footer className="py-5 px-6 border-t border-slate-200 bg-white text-center text-xs text-slate-500">
-        Developed by <span className="font-semibold text-slate-700">Kavindu Sangeeth Silpage</span> · © 2026
+        BCAS Campus Scheduler <span className="font-mono font-semibold text-slate-700">v{APP_VERSION}</span> · Developed by <span className="font-semibold text-slate-700">Kavindu Sangeeth Silpage</span> · © 2026
       </footer>
     </div>
   );

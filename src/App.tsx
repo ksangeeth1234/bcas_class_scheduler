@@ -32,6 +32,7 @@ import { TimetableView } from './components/TimetableView';
 import { AllSchedulesView } from './components/AllSchedulesView';
 import { LobbyDisplayView } from './components/LobbyDisplayView';
 import { HallsAvailabilityView } from './components/HallsAvailabilityView';
+import { LecturerSlotFinderView } from './components/LecturerSlotFinderView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
 import { TimetableImportView } from './components/TimetableImportView';
 import { RescheduleHistoryView } from './components/RescheduleHistoryView';
@@ -42,6 +43,7 @@ import { StaffDirectoryView } from './components/StaffDirectoryView';
 import { ScheduleFormModal, ScheduleModalMode } from './components/ScheduleFormModal';
 import { SmartFullscreenLoader, WorkspaceSkeleton } from './components/SmartLoader';
 import { UserRolesModal } from './components/UserRolesModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 interface ToastState {
   message: string;
@@ -377,6 +379,17 @@ function SchedulerWorkspace() {
             />
           )}
 
+          {activeView === 'lecturer-finder' && (
+            <LecturerSlotFinderView
+              lecturers={lecturers}
+              schedules={schedules}
+              canEdit={access.canEdit}
+              onBookSlot={(lecturerId, date, slotId) =>
+                openNewSchedule({ lecturerId, date, slotId })
+              }
+            />
+          )}
+
           {activeView === 'auto-scheduler' && access.canEdit && (
             <AutoSchedulerView
               uid={user.uid}
@@ -494,6 +507,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <SchedulerWorkspace />
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

@@ -268,6 +268,7 @@ export type AppView =
   | 'timetable'
   | 'schedules'
   | 'halls'
+  | 'lecturer-finder'
   | 'display'
   | 'auto-scheduler'
   | 'import-timetable'

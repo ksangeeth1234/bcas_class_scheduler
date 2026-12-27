@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import pandaScoutImg from '../assets/images/panda_slot_scout_1798371179498.jpg';
 
 const DEFAULT_PHASES = [
   'Initializing scheduling engine...',
@@ -514,4 +515,91 @@ export function TimetableImportLoader({
     </div>
   );
 }
+
+interface PandaSlotLoaderProps {
+  open: boolean;
+  lecturerName: string;
+  dateLabel: string;
+}
+
+export function PandaSlotLoader({ open, lecturerName, dateLabel }: PandaSlotLoaderProps) {
+  const [phaseIdx, setPhaseIdx] = useState(0);
+  const phases = [
+    `Panda is checking ${lecturerName}'s timetable...`,
+    'Inspecting occupied halls & overlapping sessions...',
+    `Spotting the freshest free slots on ${dateLabel}...`,
+    'Almost ready! Organizing your open time windows...',
+  ];
+
+  useEffect(() => {
+    if (!open) {
+      setPhaseIdx(0);
+      return;
+    }
+    setPhaseIdx(0);
+    const timer = window.setInterval(() => {
+      setPhaseIdx((prev) => Math.min(prev + 1, phases.length - 1));
+    }, 360);
+    return () => window.clearInterval(timer);
+  }, [open, lecturerName, dateLabel, phases.length]);
+
+  if (!open) return null;
+
+  const pct = Math.min(96, Math.round(((phaseIdx + 1) / phases.length) * 96));
+
+  return (
+    <div
+      className="fixed inset-0 z-[72] bg-[#0b1726]/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+      role="status"
+      aria-live="polite"
+      aria-label={`Panda searching available slots for ${lecturerName}`}
+    >
+      <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-2xl p-6 text-center overflow-hidden">
+        {/* Cute Panda Scout Illustration with subtle bobbing & radar scan line */}
+        <div className="relative w-44 h-44 mx-auto rounded-2xl bg-white border border-emerald-100 flex items-center justify-center overflow-hidden mb-4">
+          <div
+            className="absolute inset-x-3 top-2 h-0.5 bg-gradient-to-r from-transparent via-emerald-500 to-transparent bcas-panda-scan z-10 pointer-events-none"
+            aria-hidden="true"
+          />
+          <img
+            src={pandaScoutImg}
+            alt="Panda Scout searching timetable"
+            className="w-36 h-36 object-contain bcas-panda-bob select-none"
+          />
+          <div
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 w-20 h-2.5 rounded-full bg-slate-900 bcas-panda-shadow"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-emerald-700 mb-1">
+          Panda Slot Scout
+        </div>
+        <h3
+          className="text-base font-bold text-slate-900 tracking-tight"
+          style={{ fontFamily: 'var(--font-display)' }}
+        >
+          Searching Free Slots
+        </h3>
+        <p className="text-xs text-slate-600 mt-1.5 min-h-[32px] leading-relaxed">
+          {phases[phaseIdx]}
+        </p>
+
+        <div className="mt-4">
+          <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-600 via-teal-500 to-[#1e3a5f] transition-all duration-300"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500">
+            <span className="truncate max-w-[200px]">{dateLabel}</span>
+            <span className="font-mono font-bold text-emerald-700 tabular-nums">{pct}%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 

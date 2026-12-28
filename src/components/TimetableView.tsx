@@ -35,7 +35,8 @@ import {
   timesOverlap,
   todayISO,
 } from '../lib/schedulerEngine';
-import { deleteSchedule, updateScheduleStatus } from '../lib/firestoreService';
+import { updateScheduleStatus } from '../lib/firestoreService';
+import { DeleteSeriesModal } from './DeleteSeriesModal';
 
 interface TimetableViewProps {
   schedules: ScheduleDoc[];
@@ -105,20 +106,6 @@ export function TimetableView({
       onToast(`Marked schedule as ${newStatus}.`, 'success');
     } catch {
       onToast('Could not update schedule status.', 'error');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleDelete = async (sch: ScheduleDoc) => {
-    setBusyId(sch.id);
-    try {
-      await deleteSchedule(sch.id);
-      await onRefresh();
-      onToast('Schedule deleted from Firebase.', 'success');
-      setConfirmDelete(null);
-    } catch {
-      onToast('Failed to delete schedule.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -835,44 +822,16 @@ export function TimetableView({
         </div>
       )}
 
-      {/* Delete confirmation modal */}
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <h3 className="text-base font-bold text-slate-900">Delete Schedule?</h3>
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(null)}
-                className="p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Permanently delete <strong>{confirmDelete.subjectLabel || confirmDelete.batchName || 'this schedule'}</strong> on{' '}
-              {formatDateDisplay(confirmDelete.scheduleDate)} ({confirmDelete.startTime}–{confirmDelete.endTime}) from Firebase?
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-200 rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busyId === confirmDelete.id}
-                onClick={() => void handleDelete(confirmDelete)}
-                className="px-4 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60"
-              >
-                {busyId === confirmDelete.id ? 'Deleting...' : 'Delete'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DeleteSeriesModal
+        target={confirmDelete}
+        allSchedules={schedules}
+        onClose={() => setConfirmDelete(null)}
+        onDeleted={async (_ids, msg) => {
+          await onRefresh();
+          onToast(msg, 'success');
+        }}
+        onError={(msg) => onToast(msg, 'error')}
+      />
     </div>
   );
 }

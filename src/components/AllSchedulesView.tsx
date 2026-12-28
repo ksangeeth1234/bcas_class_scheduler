@@ -19,7 +19,8 @@ import {
   formatTime12h,
   todayISO,
 } from '../lib/schedulerEngine';
-import { deleteSchedule, deleteSchedulesBatch } from '../lib/firestoreService';
+import { deleteSchedulesBatch } from '../lib/firestoreService';
+import { DeleteSeriesModal } from './DeleteSeriesModal';
 import {
   REPORT_AGENT_NAME,
   exportReportAsExcel,
@@ -166,22 +167,6 @@ export function AllSchedulesView({
     setDepartmentFilter('All');
     setStatusFilter('All');
     setRelocatedOnly(false);
-  };
-
-  const handleDeleteSingle = async () => {
-    if (!confirmSingle) return;
-    setDeleting(true);
-    try {
-      await deleteSchedule(confirmSingle.id);
-      setSelectedIds((prev) => prev.filter((id) => id !== confirmSingle.id));
-      await onRefresh();
-      onToast(`Deleted "${confirmSingle.subjectLabel || 'Schedule'}" permanently.`, 'success');
-      setConfirmSingle(null);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not delete schedule.', 'error');
-    } finally {
-      setDeleting(false);
-    }
   };
 
   const handleDeleteBulk = async () => {
@@ -585,62 +570,19 @@ export function AllSchedulesView({
         </div>
       </div>
 
-      {/* Single Delete Confirmation Modal */}
-      {confirmSingle && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl p-6 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Delete Schedule?</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">This action cannot be undone.</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => !deleting && setConfirmSingle(null)}
-                className="p-1 text-slate-400 hover:text-slate-700"
-                aria-label="Close confirmation"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-1">
-              <div className="font-semibold text-slate-900">{confirmSingle.subjectLabel}</div>
-              <div className="text-slate-600">
-                {confirmSingle.scheduleDate} · {formatTime12h(confirmSingle.startTime)}–
-                {formatTime12h(confirmSingle.endTime)}
-              </div>
-              <div className="text-slate-500">
-                {confirmSingle.lecturerName} · {confirmSingle.classroomName || 'Online'}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setConfirmSingle(null)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => void handleDeleteSingle()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-50"
-              >
-                {deleting ? <InlineSmartSpinner size="xs" label="Deleting..." /> : 'Delete Permanently'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Smart Single / Recurring Series Delete Modal */}
+      <DeleteSeriesModal
+        target={confirmSingle}
+        allSchedules={schedules}
+        onClose={() => setConfirmSingle(null)}
+        onDeleted={async (removedIds, msg) => {
+          const removedSet = new Set(removedIds);
+          setSelectedIds((prev) => prev.filter((id) => !removedSet.has(id)));
+          await onRefresh();
+          onToast(msg, 'success');
+        }}
+        onError={(msg) => onToast(msg, 'error')}
+      />
 
       {/* Bulk Delete Confirmation Modal */}
       {confirmBulk && (

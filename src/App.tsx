@@ -44,6 +44,7 @@ import { ScheduleFormModal, ScheduleModalMode } from './components/ScheduleFormM
 import { SmartFullscreenLoader, WorkspaceSkeleton } from './components/SmartLoader';
 import { UserRolesModal } from './components/UserRolesModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { MobileInstallBanner } from './components/PWAInstallButton';
 
 interface ToastState {
   message: string;
@@ -507,6 +508,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <SchedulerWorkspace />
+      <MobileInstallBanner />
       <OfflineIndicator />
     </ErrorBoundary>
   );

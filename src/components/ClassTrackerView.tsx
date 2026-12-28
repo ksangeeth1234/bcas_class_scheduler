@@ -6,7 +6,10 @@ import {
   CalendarPlus,
   Check,
   Clock,
+  Minus,
+  Plus,
   Search,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -22,11 +25,16 @@ import {
   formatTime12h,
   getHallAvailabilityForWindow,
   getLiveClassState,
+  isScheduleInActiveWindow,
   LiveClassState,
   suggestFreeHallsForSlot,
   todayISO,
 } from '../lib/schedulerEngine';
-import { relocateScheduleHall, updateScheduleStatus } from '../lib/firestoreService';
+import {
+  relocateScheduleHall,
+  updateScheduleSeats,
+  updateScheduleStatus,
+} from '../lib/firestoreService';
 
 interface ClassTrackerViewProps {
   uid: string;
@@ -61,6 +69,12 @@ export function ClassTrackerView({
   const [relocScope, setRelocScope] = useState<'temporary' | 'permanent'>('temporary');
   const [relocReason, setRelocReason] = useState('');
   const [savingReloc, setSavingReloc] = useState(false);
+
+  // Inline seat allocation editor
+  const [editingSeatsId, setEditingSeatsId] = useState<string | null>(null);
+  const [seatsDraft, setSeatsDraft] = useState<string>('0');
+  const [seatsApplySeries, setSeatsApplySeries] = useState(false);
+  const [savingSeats, setSavingSeats] = useState(false);
 
   // Available halls drawer slot selector
   const daySlots = useMemo(() => getSlotsForDate(selectedDate), [selectedDate]);
@@ -105,22 +119,31 @@ export function ClassTrackerView({
       relocated: 0,
     };
     for (const item of daySchedules) {
-      if (item.liveState === 'ongoing') c.ongoing++;
-      else if (item.liveState === 'upcoming') c.upcoming++;
-      else if (item.liveState === 'overdue') c.overdue++;
-      else if (item.liveState === 'completed') c.completed++;
-      else if (item.liveState === 'cancelled') c.cancelled++;
+      const inWindow = isScheduleInActiveWindow(item.schedule, today, nowTime);
+      if (item.liveState === 'ongoing' || (item.liveState === 'completed' && inWindow)) {
+        c.ongoing++;
+      } else if (item.liveState === 'upcoming') {
+        c.upcoming++;
+      } else if (item.liveState === 'overdue') {
+        c.overdue++;
+      } else if (item.liveState === 'cancelled') {
+        c.cancelled++;
+      }
+      if (item.liveState === 'completed') c.completed++;
       if (item.schedule.roomChangeType === 'temporary' || item.schedule.roomChangeType === 'permanent') {
         c.relocated++;
       }
     }
     return c;
-  }, [daySchedules]);
+  }, [daySchedules, today, nowTime]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return daySchedules.filter(({ schedule: s, liveState }) => {
-      if (filter === 'ongoing' && liveState !== 'ongoing') return false;
+      const inWindow = isScheduleInActiveWindow(s, today, nowTime);
+      if (filter === 'ongoing' && liveState !== 'ongoing' && !(liveState === 'completed' && inWindow)) {
+        return false;
+      }
       if (filter === 'upcoming' && liveState !== 'upcoming') return false;
       if (filter === 'completed' && liveState !== 'completed') return false;
       if (filter === 'cancelled' && liveState !== 'cancelled') return false;
@@ -131,7 +154,7 @@ export function ClassTrackerView({
       }
       return true;
     });
-  }, [daySchedules, filter, search]);
+  }, [daySchedules, filter, search, today, nowTime]);
 
   const activeCheckSlot = daySlots.find((s) => s.id === checkSlotId) ?? daySlots[0];
   const freeHallsNow = useMemo(() => {
@@ -224,18 +247,88 @@ export function ClassTrackerView({
     }
   };
 
-  const stateLabel = (state: LiveClassState) => {
+  const countFutureInSeries = (sch: ScheduleDoc) => {
+    if (!sch.seriesId) return 0;
+    return schedules.filter(
+      (s) =>
+        s.id !== sch.id &&
+        s.seriesId === sch.seriesId &&
+        s.scheduleDate >= sch.scheduleDate &&
+        s.status === 'Scheduled'
+    ).length;
+  };
+
+  const openSeatsEditor = (sch: ScheduleDoc) => {
+    if (editingSeatsId === sch.id) {
+      setEditingSeatsId(null);
+      return;
+    }
+    setEditingSeatsId(sch.id);
+    setSeatsDraft(String(Math.max(0, sch.enrolledStudents || 0)));
+    setSeatsApplySeries(false);
+  };
+
+  const stepSeatsDraft = (delta: number, maxCap?: number) => {
+    const curr = parseInt(seatsDraft, 10);
+    const base = Number.isFinite(curr) ? curr : 0;
+    const upper = maxCap && maxCap > 0 ? Math.max(1000, maxCap) : 1000;
+    setSeatsDraft(String(Math.max(0, Math.min(upper, base + delta))));
+  };
+
+  const handleSaveSeats = async (sch: ScheduleDoc) => {
+    const parsed = parseInt(seatsDraft, 10);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000) {
+      onToast('Please enter a valid seat count between 0 and 1000.', 'error');
+      return;
+    }
+    setSavingSeats(true);
+    try {
+      const updatedCount = await updateScheduleSeats({
+        target: sch,
+        allocatedSeats: parsed,
+        applyToFutureSeries: seatsApplySeries,
+        allSchedules: schedules,
+      });
+      await onRefresh();
+      const capText = sch.hallCapacity > 0 ? ` / ${sch.hallCapacity} seats` : ' seats';
+      onToast(
+        `Allocated ${parsed}${capText} for ${sch.subjectLabel || sch.batchName || 'class'}${
+          updatedCount > 1 ? ` (${updatedCount} sessions updated)` : ''
+        }.`,
+        'success'
+      );
+      setEditingSeatsId(null);
+    } catch {
+      onToast('Could not update allocated seats.', 'error');
+    } finally {
+      setSavingSeats(false);
+    }
+  };
+
+  const stateLabel = (state: LiveClassState, sch: ScheduleDoc) => {
+    const inWindow = isScheduleInActiveWindow(sch, today, nowTime);
+    if (state === 'completed' && inWindow) {
+      return {
+        text: 'LIVE & MARKED',
+        cls: 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-600 text-white text-[10.5px] font-extrabold tracking-wide',
+        dot: true,
+      };
+    }
     switch (state) {
       case 'ongoing':
-        return { text: 'Ongoing Now', cls: 'text-emerald-700 font-bold' };
+        return {
+          text: 'LIVE',
+          cls: 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-600 text-white text-[10.5px] font-extrabold tracking-wide',
+          dot: true,
+        };
       case 'upcoming':
-        return { text: 'Upcoming', cls: 'text-sky-700 font-semibold' };
+        return { text: 'Upcoming', cls: 'text-sky-700 font-semibold', dot: false };
       case 'overdue':
-        return { text: 'Awaiting Tick', cls: 'text-amber-700 font-semibold' };
+        return { text: 'Awaiting Tick', cls: 'text-amber-700 font-semibold', dot: false };
       case 'completed':
-        return { text: 'Completed', cls: 'text-emerald-800 font-semibold' };
+        return { text: 'Completed', cls: 'text-emerald-800 font-semibold', dot: false };
       case 'cancelled':
-        return { text: 'Cancelled', cls: 'text-red-700 font-semibold' };
+        return { text: 'Cancelled', cls: 'text-red-700 font-semibold', dot: false };
     }
   };
 
@@ -347,11 +440,20 @@ export function ClassTrackerView({
             <div className="space-y-3">
               {filtered.map(({ schedule: sch, liveState }) => {
                 const tone = getDepartmentTone(sch.department);
-                const state = stateLabel(liveState);
+                const state = stateLabel(liveState, sch);
                 const isDone = sch.status === 'Completed';
                 const isCancelled = sch.status === 'Cancelled' || sch.status === 'Rescheduled';
                 const busy = busyId === sch.id;
                 const seatsLeft = sch.hallCapacity - sch.enrolledStudents;
+                const hasHallCap = sch.hallCapacity > 0;
+                const occPct = hasHallCap
+                  ? Math.min(100, Math.max(0, Math.round((sch.enrolledStudents / sch.hallCapacity) * 100)))
+                  : 0;
+                const isOverCap = hasHallCap && sch.enrolledStudents > sch.hallCapacity;
+                const isEditingSeats = editingSeatsId === sch.id;
+                const futureSeriesCount = isEditingSeats ? countFutureInSeries(sch) : 0;
+                const draftNum = Math.max(0, Math.min(1000, parseInt(seatsDraft, 10) || 0));
+                const draftLeft = sch.hallCapacity - draftNum;
 
                 return (
                   <div
@@ -373,7 +475,10 @@ export function ClassTrackerView({
                           {formatTime12h(sch.startTime)} – {formatTime12h(sch.endTime)} ({sch.totalHours}h)
                         </span>
                       </div>
-                      <span className={state.cls}>{state.text}</span>
+                      <span className={state.cls}>
+                        {state.dot && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+                        {state.text}
+                      </span>
                     </div>
 
                     <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -420,15 +525,61 @@ export function ClassTrackerView({
                             {sch.coLecturerName ? ` / ${sch.coLecturerName}` : ''}
                             <span className="text-slate-400 mx-1.5">·</span>
                             <span>{sch.classroomName || 'Online'}</span>
-                            {sch.classType !== 'Online' && (
+                            {(sch.classType !== 'Online' || hasHallCap) && (
                               <>
                                 <span className="text-slate-400 mx-1.5">·</span>
-                                <span className={`font-mono tabular-nums ${seatsLeft < 0 ? 'text-red-700 font-semibold' : 'text-emerald-700 font-medium'}`}>
-                                  {seatsLeft} / {sch.hallCapacity} seats left
-                                </span>
+                                {canEdit && !isCancelled ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openSeatsEditor(sch)}
+                                    title="Click to allocate or edit seats for this lecture"
+                                    className={`font-mono tabular-nums underline decoration-dotted underline-offset-2 hover:opacity-80 ${
+                                      isOverCap
+                                        ? 'text-red-700 font-semibold'
+                                        : sch.enrolledStudents > 0
+                                        ? 'text-emerald-700 font-medium'
+                                        : 'text-slate-600 font-medium'
+                                    }`}
+                                  >
+                                    {hasHallCap
+                                      ? `${sch.enrolledStudents} / ${sch.hallCapacity} allocated (${seatsLeft} left)`
+                                      : `${sch.enrolledStudents} seats allocated`}
+                                  </button>
+                                ) : (
+                                  <span
+                                    className={`font-mono tabular-nums ${
+                                      isOverCap ? 'text-red-700 font-semibold' : 'text-emerald-700 font-medium'
+                                    }`}
+                                  >
+                                    {hasHallCap
+                                      ? `${sch.enrolledStudents} / ${sch.hallCapacity} allocated (${seatsLeft} left)`
+                                      : `${sch.enrolledStudents} seats allocated`}
+                                  </span>
+                                )}
                               </>
                             )}
                           </div>
+                          {hasHallCap && (sch.classType !== 'Online' || sch.enrolledStudents > 0) && (
+                            <div className="flex items-center gap-2 pt-0.5 max-w-xs">
+                              <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden border border-slate-200/70">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    isOverCap
+                                      ? 'bg-red-500'
+                                      : occPct >= 85
+                                      ? 'bg-amber-500'
+                                      : occPct > 0
+                                      ? 'bg-emerald-500'
+                                      : 'bg-slate-200'
+                                  }`}
+                                  style={{ width: `${occPct}%` }}
+                                />
+                              </div>
+                              <span className="text-[10px] font-mono tabular-nums text-slate-500 shrink-0">
+                                {occPct}% full
+                              </span>
+                            </div>
+                          )}
                           {sch.roomChangeType && sch.originalClassroomName && (
                             <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 inline-block">
                               Hall changed ({sch.roomChangeType === 'temporary' ? 'This day only' : 'Permanent'}):{' '}
@@ -441,6 +592,21 @@ export function ClassTrackerView({
                       {/* Tracker Quick Actions */}
                       {canEdit && (
                         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {!isCancelled && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openSeatsEditor(sch)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap transition-colors ${
+                                isEditingSeats
+                                  ? 'bg-[#1e3a5f] text-white border-[#1e3a5f]'
+                                  : 'text-[#1e3a5f] bg-white border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              <Users className="w-3.5 h-3.5" />
+                              Seats
+                            </button>
+                          )}
                           {!isCancelled && (
                             <button
                               type="button"
@@ -466,6 +632,126 @@ export function ClassTrackerView({
                         </div>
                       )}
                     </div>
+
+                    {/* Inline Seat Allocation Editor */}
+                    {canEdit && isEditingSeats && !isCancelled && (
+                      <div className="px-4 py-3.5 bg-slate-50 border-t border-slate-200 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                            <Users className="w-4 h-4 text-[#1e3a5f] shrink-0" />
+                            <span>
+                              Seat Allocation
+                              {hasHallCap ? ` (Hall capacity: ${sch.hallCapacity})` : ''}
+                            </span>
+                          </div>
+                          <span
+                            className={`text-xs font-mono font-semibold tabular-nums ${
+                              hasHallCap && draftLeft < 0
+                                ? 'text-red-700'
+                                : hasHallCap && draftLeft === 0
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {hasHallCap
+                              ? draftLeft < 0
+                                ? `${draftNum} / ${sch.hallCapacity} · Over by ${Math.abs(draftLeft)}`
+                                : `${draftNum} / ${sch.hallCapacity} allocated · ${draftLeft} left`
+                              : `${draftNum} seats allocated`}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => stepSeatsDraft(-1)}
+                              className="px-2.5 py-1.5 text-slate-600 hover:bg-slate-100 border-r border-slate-200"
+                              aria-label="Decrease allocated seats"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min={0}
+                              max={1000}
+                              value={seatsDraft}
+                              onChange={(e) => setSeatsDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSaveSeats(sch);
+                                }
+                              }}
+                              aria-label="Allocated seats count"
+                              className="w-20 px-2.5 py-1.5 text-center text-sm font-mono font-bold text-slate-900 outline-none tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => stepSeatsDraft(1)}
+                              className="px-2.5 py-1.5 text-slate-600 hover:bg-slate-100 border-l border-slate-200"
+                              aria-label="Increase allocated seats"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {hasHallCap && (
+                            <div className="flex items-center gap-1.5">
+                              {[
+                                ['0', 0],
+                                ['50%', Math.round(sch.hallCapacity * 0.5)],
+                                ['75%', Math.round(sch.hallCapacity * 0.75)],
+                                ['Full', sch.hallCapacity],
+                              ].map(([label, val]) => (
+                                <button
+                                  key={String(label)}
+                                  type="button"
+                                  onClick={() => setSeatsDraft(String(val))}
+                                  className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-sky-50 hover:border-sky-300 transition-colors"
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-2 ml-auto">
+                            <button
+                              type="button"
+                              disabled={savingSeats}
+                              onClick={() => setEditingSeatsId(null)}
+                              className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingSeats}
+                              onClick={() => void handleSaveSeats(sch)}
+                              className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4b] disabled:opacity-50"
+                            >
+                              {savingSeats ? 'Saving...' : 'Save Seats'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {futureSeriesCount > 0 && (
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={seatsApplySeries}
+                              onChange={(e) => setSeatsApplySeries(e.target.checked)}
+                              className="accent-[#1e3a5f]"
+                            />
+                            <span>
+                              Also apply to the next <strong>{futureSeriesCount}</strong> scheduled session
+                              {futureSeriesCount !== 1 ? 's' : ''} in this recurring series
+                            </span>
+                          </label>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

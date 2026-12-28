@@ -817,6 +817,62 @@ export async function updateScheduleStatus(id: string, status: ScheduleDoc['stat
   }
 }
 
+export async function updateScheduleSeats(params: {
+  target: ScheduleDoc;
+  allocatedSeats: number;
+  applyToFutureSeries?: boolean;
+  allSchedules?: ScheduleDoc[];
+}): Promise<number> {
+  const { target, allocatedSeats, applyToFutureSeries = false, allSchedules = [] } = params;
+  const safeSeats = Math.max(0, Math.min(1000, Math.round(Number(allocatedSeats) || 0)));
+
+  const affected: ScheduleDoc[] = [target];
+  if (applyToFutureSeries && target.seriesId) {
+    for (const s of allSchedules) {
+      if (
+        s.id !== target.id &&
+        s.seriesId === target.seriesId &&
+        s.scheduleDate >= target.scheduleDate &&
+        s.status === 'Scheduled'
+      ) {
+        affected.push(s);
+      }
+    }
+  }
+
+  try {
+    if (affected.length === 1) {
+      await updateDoc(doc(db, SCHEDULES_COL, target.id), {
+        enrolledStudents: safeSeats,
+        updatedAt: serverTimestamp(),
+      });
+      return 1;
+    }
+
+    let batch = writeBatch(db);
+    let ops = 0;
+    for (const s of affected) {
+      batch.update(doc(db, SCHEDULES_COL, s.id), {
+        enrolledStudents: safeSeats,
+        updatedAt: serverTimestamp(),
+      });
+      ops++;
+      if (ops >= 450) {
+        await batch.commit();
+        batch = writeBatch(db);
+        ops = 0;
+      }
+    }
+    if (ops > 0) {
+      await batch.commit();
+    }
+    return affected.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `${SCHEDULES_COL}/${target.id}`);
+  }
+  return 0;
+}
+
 export async function deleteSchedule(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, SCHEDULES_COL, id));

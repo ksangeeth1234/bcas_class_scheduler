@@ -306,7 +306,7 @@ export function AuthGate() {
         </div>
       </main>
 
-      <footer className="py-5 px-6 border-t border-slate-200 bg-white text-center text-xs text-slate-500">
+      <footer className="py-5 pb-24 md:pb-5 px-6 border-t border-slate-200 bg-white text-center text-xs text-slate-500">
         BCAS Campus Scheduler <span className="font-mono font-semibold text-slate-700">v{APP_VERSION}</span> · Developed by <span className="font-semibold text-slate-700">Kavindu Sangeeth Silpage</span> · © 2026
       </footer>
     </div>

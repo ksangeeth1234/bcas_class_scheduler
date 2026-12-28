@@ -9,6 +9,7 @@ export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  const [isAndroid, setIsAndroid] = useState(false);
   const [isMacSafari, setIsMacSafari] = useState(false);
   const [isInIframe, setIsInIframe] = useState(false);
 
@@ -24,6 +25,7 @@ export function usePWAInstall() {
     const lowerUa = ua.toLowerCase();
     const ios = /iphone|ipad|ipod/.test(lowerUa);
     setIsIOS(ios);
+    setIsAndroid(/android/.test(lowerUa));
     setIsMacSafari(
       !ios &&
         /macintosh/.test(lowerUa) &&
@@ -83,6 +85,7 @@ export function usePWAInstall() {
     isInstallable: !!deferredPrompt,
     isInstalled,
     isIOS,
+    isAndroid,
     isMacSafari,
     isInIframe,
     install,

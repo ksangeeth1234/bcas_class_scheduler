@@ -212,6 +212,38 @@ export function isActiveSchedule(s: Pick<ScheduleDoc, 'status'>): boolean {
 
 export type LiveClassState = 'ongoing' | 'upcoming' | 'overdue' | 'completed' | 'cancelled';
 
+export type DisplayLiveStatus =
+  | 'live-marked'
+  | 'live'
+  | 'upcoming'
+  | 'overdue'
+  | 'completed'
+  | 'cancelled';
+
+export function isScheduleInActiveWindow(
+  sch: ScheduleDoc,
+  todayStr = todayISO(),
+  nowTime = currentTimeHHMM()
+): boolean {
+  return sch.scheduleDate === todayStr && nowTime >= sch.startTime && nowTime < sch.endTime;
+}
+
+export function getDisplayLiveStatus(
+  sch: ScheduleDoc,
+  todayStr = todayISO(),
+  nowTime = currentTimeHHMM()
+): DisplayLiveStatus {
+  if (sch.status === 'Cancelled' || sch.status === 'Rescheduled') return 'cancelled';
+  const inWindow = isScheduleInActiveWindow(sch, todayStr, nowTime);
+  if (sch.status === 'Completed') {
+    return inWindow ? 'live-marked' : 'completed';
+  }
+  if (inWindow) return 'live';
+  if (sch.scheduleDate > todayStr) return 'upcoming';
+  if (sch.scheduleDate === todayStr && nowTime < sch.startTime) return 'upcoming';
+  return 'overdue';
+}
+
 export function getLiveClassState(sch: ScheduleDoc, todayStr = todayISO(), nowTime = currentTimeHHMM()): LiveClassState {
   if (sch.status === 'Completed') return 'completed';
   if (sch.status === 'Cancelled' || sch.status === 'Rescheduled') return 'cancelled';

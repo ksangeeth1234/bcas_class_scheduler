@@ -15,16 +15,16 @@ interface PWAInstallButtonProps {
   variant?: 'header' | 'sidebar' | 'auth';
 }
 
+const DISMISS_KEY = 'bcas_pwa_mobile_banner_dismissed_v1';
+
 export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) {
-  const { isInstallable, isInstalled, isIOS, isMacSafari, isInIframe, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, isAndroid, isMacSafari, isInIframe, install } =
+    usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
   const handleClick = async () => {
     if (isInstallable) {
-      const accepted = await install();
-      if (!accepted) {
-        setShowGuide(false);
-      }
+      await install();
       return;
     }
     setShowGuide(true);
@@ -42,7 +42,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
           <div className="min-w-0 flex-1">
             <div className="text-[11px] font-semibold text-white leading-tight truncate flex items-center gap-1">
               <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span>Desktop App Active</span>
+              <span>App Installed</span>
             </div>
             <div className="text-[10px] text-slate-400 font-mono mt-0.5">
               Version v{APP_VERSION}
@@ -67,10 +67,10 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-white leading-tight flex items-center gap-1">
               <Download className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-              <span className="truncate">Install on Desktop</span>
+              <span className="truncate">Install App</span>
             </div>
             <div className="text-[10px] text-sky-200/80 font-mono mt-0.5">
-              PWA · v{APP_VERSION}
+              Desktop &amp; Mobile · v{APP_VERSION}
             </div>
           </div>
         </button>
@@ -78,6 +78,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
         {showGuide && (
           <InstallGuideModal
             isIOS={isIOS}
+            isAndroid={isAndroid}
             isMacSafari={isMacSafari}
             isInIframe={isInIframe}
             isInstallable={isInstallable}
@@ -101,17 +102,110 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
         className={
           variant === 'auth'
             ? 'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1e3a5f] bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0'
-            : 'inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1e3a5f] bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0'
+            : 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-[#1e3a5f] bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0'
         }
-        title={`Install ${APP_NAME} v${APP_VERSION} on Desktop`}
+        title={`Install ${APP_NAME} v${APP_VERSION}`}
       >
-        <MonitorDown className="w-3.5 h-3.5 shrink-0" />
+        <Download className="w-3.5 h-3.5 shrink-0" />
         <span className="hidden sm:inline">Install App</span>
       </button>
 
       {showGuide && (
         <InstallGuideModal
           isIOS={isIOS}
+          isAndroid={isAndroid}
+          isMacSafari={isMacSafari}
+          isInIframe={isInIframe}
+          isInstallable={isInstallable}
+          onInstall={() => void install()}
+          onClose={() => setShowGuide(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/**
+ * Prominent mobile/phone install prompt bar shown on phones & small tablets
+ * until the app is installed or dismissed for the current session.
+ */
+export function MobileInstallBanner() {
+  const { isInstallable, isInstalled, isIOS, isAndroid, isMacSafari, isInIframe, install } =
+    usePWAInstall();
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(DISMISS_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showGuide, setShowGuide] = useState(false);
+
+  if (isInstalled || dismissed) {
+    return null;
+  }
+
+  const handleInstall = async () => {
+    if (isInstallable) {
+      await install();
+      return;
+    }
+    setShowGuide(true);
+  };
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    try {
+      window.sessionStorage.setItem(DISMISS_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  return (
+    <>
+      <div
+        role="region"
+        aria-label="Install app prompt"
+        className="md:hidden fixed bottom-3 inset-x-3 z-[65] rounded-2xl bg-[#112238] text-white border border-sky-400/30 shadow-2xl px-3.5 py-3 flex items-center gap-3"
+      >
+        <img
+          src="/pwa-192x192.png"
+          alt={APP_NAME}
+          className="w-11 h-11 rounded-xl shrink-0 ring-1 ring-white/20 object-cover"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-bold leading-tight truncate">
+            Install {APP_NAME.replace('Campus ', '')}
+          </div>
+          <div className="text-[11px] text-sky-200 leading-tight mt-0.5 truncate">
+            {isInstallable
+              ? `Tap Install to download · v${APP_VERSION}`
+              : `Add to your home screen · v${APP_VERSION}`}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleInstall()}
+          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-white text-xs font-extrabold whitespace-nowrap shadow-sm transition-colors"
+        >
+          <Download className="w-3.5 h-3.5 shrink-0" />
+          <span>Install</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleDismiss}
+          className="shrink-0 p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-white/10"
+          aria-label="Dismiss install banner"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {showGuide && (
+        <InstallGuideModal
+          isIOS={isIOS}
+          isAndroid={isAndroid}
           isMacSafari={isMacSafari}
           isInIframe={isInIframe}
           isInstallable={isInstallable}
@@ -125,6 +219,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
 
 interface InstallGuideModalProps {
   isIOS: boolean;
+  isAndroid: boolean;
   isMacSafari: boolean;
   isInIframe: boolean;
   isInstallable: boolean;
@@ -134,6 +229,7 @@ interface InstallGuideModalProps {
 
 function InstallGuideModal({
   isIOS,
+  isAndroid,
   isMacSafari,
   isInIframe,
   isInstallable,
@@ -142,7 +238,7 @@ function InstallGuideModal({
 }: InstallGuideModalProps) {
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/55 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/55 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
@@ -152,11 +248,11 @@ function InstallGuideModal({
         aria-modal="true"
         aria-labelledby="pwa-install-title"
       >
-        <div className="bg-[#112238] px-6 py-5 flex items-center gap-4 text-white">
+        <div className="bg-[#112238] px-5 sm:px-6 py-4 sm:py-5 flex items-center gap-3.5 text-white">
           <img
             src="/pwa-192x192.png"
             alt={APP_NAME}
-            className="w-14 h-14 rounded-xl shrink-0 ring-2 ring-white/20 object-cover shadow-md"
+            className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl shrink-0 ring-2 ring-white/20 object-cover shadow-md"
           />
           <div className="min-w-0 flex-1">
             <h3 id="pwa-install-title" className="text-base font-bold leading-snug">
@@ -166,7 +262,7 @@ function InstallGuideModal({
               <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/15 text-sky-200">
                 v{APP_VERSION}
               </span>
-              <span className="text-xs text-slate-300">Desktop &amp; Mobile App</span>
+              <span className="text-xs text-slate-300">Mobile &amp; Desktop App</span>
             </div>
           </div>
           <button
@@ -179,16 +275,16 @@ function InstallGuideModal({
           </button>
         </div>
 
-        <div className="p-6 space-y-4">
+        <div className="p-5 sm:p-6 space-y-4">
           <p className="text-sm text-slate-600 leading-relaxed">
-            Install <strong>{APP_NAME}</strong> on your computer or phone to launch it in its own window directly from your Desktop, Start Menu, or Dock — with faster loading and offline shell support.
+            Install <strong>{APP_NAME}</strong> on your phone or computer to open it like a native app right from your Home Screen or Desktop — with fast loading and offline support.
           </p>
 
           {isInIframe && !isInstallable && (
             <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
               <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
               <span>
-                You are viewing this app inside an embedded preview frame. Open the app URL directly in a new browser tab (Chrome or Edge) to trigger the one-click desktop install prompt.
+                You are viewing this app inside an embedded preview frame. Open the app URL directly in Chrome, Edge, or Safari to enable one-tap installation.
               </span>
             </div>
           )}
@@ -199,15 +295,33 @@ function InstallGuideModal({
                 <Smartphone className="w-4 h-4 text-[#1e3a5f]" />
                 <span>Install on iPhone / iPad (Safari)</span>
               </div>
-              <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-600">
+              <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-600 leading-relaxed">
                 <li>
                   Tap the <strong className="text-slate-800 inline-flex items-center gap-1"><Share className="w-3 h-3" /> Share</strong> button in Safari&apos;s toolbar.
                 </li>
                 <li>
-                  Scroll down and select <strong className="text-slate-800">Add to Home Screen</strong>.
+                  Scroll down and tap <strong className="text-slate-800">Add to Home Screen</strong>.
                 </li>
                 <li>
                   Tap <strong className="text-slate-800">Add</strong> in the top-right corner.
+                </li>
+              </ol>
+            </div>
+          ) : isAndroid ? (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2.5 text-sm text-slate-700">
+              <div className="flex items-center gap-2 font-semibold text-slate-900">
+                <Smartphone className="w-4 h-4 text-[#1e3a5f]" />
+                <span>Install on Android Phone (Chrome / Edge)</span>
+              </div>
+              <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-600 leading-relaxed">
+                <li>
+                  Tap the menu button (<strong className="text-slate-800">⋮</strong>) in the top-right corner of Chrome.
+                </li>
+                <li>
+                  Tap <strong className="text-slate-800">Install app</strong> or <strong className="text-slate-800">Add to Home screen</strong>.
+                </li>
+                <li>
+                  Tap <strong className="text-slate-800">Install</strong> — the app icon will download to your phone automatically.
                 </li>
               </ol>
             </div>
@@ -240,7 +354,7 @@ function InstallGuideModal({
                   Click the <strong className="text-slate-800">Install icon</strong> (monitor with arrow) on the right side of the browser address bar.
                 </li>
                 <li>
-                  Or open the browser menu (<strong className="text-slate-800">⋮</strong> / <strong className="text-slate-800">⋯</strong>) → <strong className="text-slate-800">Cast, save, and share</strong> / <strong className="text-slate-800">Apps</strong> → <strong className="text-slate-800">Install {APP_NAME}</strong>.
+                  Or open the browser menu (<strong className="text-slate-800">⋮</strong> / <strong className="text-slate-800">⋯</strong>) → <strong className="text-slate-800">Apps</strong> → <strong className="text-slate-800">Install {APP_NAME}</strong>.
                 </li>
                 <li>
                   Click <strong className="text-slate-800">Install</strong> to add the app icon to your desktop and taskbar.
@@ -249,7 +363,7 @@ function InstallGuideModal({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-3 pt-2">
+          <div className="flex items-center justify-between gap-3 pt-1">
             <span className="text-[11px] text-slate-400 font-mono">
               Release v{APP_VERSION}
             </span>

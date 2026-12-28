@@ -111,7 +111,7 @@ export function Layout({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row overflow-x-hidden">
       {/* Mobile drawer overlay */}
       {mobileOpen && (
         <div
@@ -157,7 +157,7 @@ export function Layout({
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1">
+        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-1">
           {visibleNavItems.map(({ id, label, icon: Icon }) => {
             const active = activeView === id;
             return (
@@ -248,10 +248,11 @@ export function Layout({
               <button
                 type="button"
                 onClick={onNewSchedule}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4b] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4b] transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
-                <span>Add Schedule</span>
+                <span className="sm:hidden">Add</span>
+                <span className="hidden sm:inline">Add Schedule</span>
               </button>
             ) : (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap shrink-0">
@@ -267,7 +268,7 @@ export function Layout({
           {children}
         </main>
 
-        <footer className="py-4 px-6 lg:px-8 border-t border-slate-200 bg-white flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+        <footer className="py-4 px-6 lg:px-8 pb-24 md:pb-4 border-t border-slate-200 bg-white flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <span>
             BCAS City Campus Colombo · Resource &amp; Class Scheduling System ·{' '}
             <span className="font-mono font-semibold text-slate-700">v{APP_VERSION}</span>

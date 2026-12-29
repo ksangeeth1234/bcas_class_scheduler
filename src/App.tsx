@@ -32,6 +32,7 @@ import { TimetableView } from './components/TimetableView';
 import { AllSchedulesView } from './components/AllSchedulesView';
 import { LobbyDisplayView } from './components/LobbyDisplayView';
 import { HallsAvailabilityView } from './components/HallsAvailabilityView';
+import { HallForecastView } from './components/HallForecastView';
 import { LecturerSlotFinderView } from './components/LecturerSlotFinderView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
 import { TimetableImportView } from './components/TimetableImportView';
@@ -40,6 +41,8 @@ import { ReportsView } from './components/ReportsView';
 import { UtilizationReportView } from './components/UtilizationReportView';
 import { BackupRestoreView } from './components/BackupRestoreView';
 import { StaffDirectoryView } from './components/StaffDirectoryView';
+import { UserManualView } from './components/UserManualView';
+import { SitemapView } from './components/SitemapView';
 import { ScheduleFormModal, ScheduleModalMode } from './components/ScheduleFormModal';
 import { SmartFullscreenLoader, WorkspaceSkeleton } from './components/SmartLoader';
 import { UserRolesModal } from './components/UserRolesModal';
@@ -380,6 +383,13 @@ function SchedulerWorkspace() {
             />
           )}
 
+          {activeView === 'hall-forecast' && (
+            <HallForecastView
+              classrooms={classrooms}
+              schedules={schedules}
+            />
+          )}
+
           {activeView === 'lecturer-finder' && (
             <LecturerSlotFinderView
               lecturers={lecturers}
@@ -467,6 +477,20 @@ function SchedulerWorkspace() {
               schedules={schedules}
               canEdit={access.canEdit}
               onScheduleForLecturer={(lecturerId) => openNewSchedule({ lecturerId })}
+            />
+          )}
+
+          {activeView === 'user-manual' && (
+            <UserManualView
+              canEdit={access.canEdit}
+              onNavigate={setActiveView}
+            />
+          )}
+
+          {activeView === 'sitemap' && (
+            <SitemapView
+              canEdit={access.canEdit}
+              onNavigate={setActiveView}
             />
           )}
         </>

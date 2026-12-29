@@ -268,6 +268,7 @@ export type AppView =
   | 'timetable'
   | 'schedules'
   | 'halls'
+  | 'hall-forecast'
   | 'lecturer-finder'
   | 'display'
   | 'auto-scheduler'
@@ -276,4 +277,6 @@ export type AppView =
   | 'reports'
   | 'utilization'
   | 'backup'
-  | 'staff';
+  | 'staff'
+  | 'user-manual'
+  | 'sitemap';

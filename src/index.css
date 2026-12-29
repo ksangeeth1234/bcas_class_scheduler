@@ -147,6 +147,142 @@
   animation: bcas-panda-scan 1.6s ease-in-out infinite;
 }
 
+/* iPhone-Tips-style User Manual Animations */
+@keyframes bcas-tip-enter-next {
+  from {
+    opacity: 0;
+    transform: translateX(28px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes bcas-tip-enter-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-28px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes bcas-tip-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes bcas-tip-pulse-bar {
+  0%, 100% {
+    transform: scaleY(0.65);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes bcas-tip-fill-x {
+  0% {
+    transform: scaleX(0.18);
+  }
+  55% {
+    transform: scaleX(0.92);
+  }
+  100% {
+    transform: scaleX(0.76);
+  }
+}
+
+@keyframes bcas-tip-tap {
+  0%, 70%, 100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  35% {
+    transform: scale(1.38);
+    opacity: 0.35;
+  }
+}
+
+@keyframes bcas-tip-pop {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes bcas-tip-slide-up {
+  0%, 15% {
+    transform: translateY(14px);
+    opacity: 0;
+  }
+  35%, 80% {
+    transform: translateY(0px);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-4px);
+    opacity: 0;
+  }
+}
+
+.bcas-tip-enter-next {
+  animation: bcas-tip-enter-next 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bcas-tip-enter-prev {
+  animation: bcas-tip-enter-prev 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bcas-tip-float {
+  animation: bcas-tip-float 3.2s ease-in-out infinite;
+}
+
+.bcas-tip-bar-1 {
+  transform-origin: bottom;
+  animation: bcas-tip-pulse-bar 2.1s ease-in-out infinite;
+}
+.bcas-tip-bar-2 {
+  transform-origin: bottom;
+  animation: bcas-tip-pulse-bar 2.1s ease-in-out 0.25s infinite;
+}
+.bcas-tip-bar-3 {
+  transform-origin: bottom;
+  animation: bcas-tip-pulse-bar 2.1s ease-in-out 0.5s infinite;
+}
+.bcas-tip-bar-4 {
+  transform-origin: bottom;
+  animation: bcas-tip-pulse-bar 2.1s ease-in-out 0.75s infinite;
+}
+
+.bcas-tip-fill {
+  transform-origin: left;
+  animation: bcas-tip-fill-x 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.bcas-tip-tap-ring {
+  animation: bcas-tip-tap 2s ease-in-out infinite;
+}
+
+.bcas-tip-pop {
+  animation: bcas-tip-pop 2.4s ease-in-out infinite;
+}
+
+.bcas-tip-slide-up {
+  animation: bcas-tip-slide-up 3.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

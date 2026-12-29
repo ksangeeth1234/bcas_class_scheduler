@@ -1,12 +1,6 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
-  LayoutDashboard,
-  Activity,
-  CalendarDays,
-  Building2,
-  Wand2,
-  Users,
   Plus,
   LogOut,
   Menu,
@@ -14,16 +8,10 @@ import {
   RefreshCw,
   ShieldCheck,
   Eye,
-  ClipboardList,
-  FileBarChart2,
-  Monitor,
-  History,
-  DatabaseBackup,
-  FileUp,
-  PieChart,
-  UserCheck,
+  ChevronDown,
 } from 'lucide-react';
 import { AppView, UserRole } from '../types';
+import { NAV_GROUPS, VIEW_LABELS, findGroupForView } from '../data/navigationConfig';
 import { TopSyncBeam } from './SmartLoader';
 import { PWAInstallButton } from './PWAInstallButton';
 import { APP_VERSION } from '../lib/appVersion';
@@ -43,39 +31,18 @@ interface LayoutProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-  { id: 'tracker', label: 'Class Tracker', icon: Activity },
-  { id: 'timetable', label: 'Timetable', icon: CalendarDays },
-  { id: 'schedules', label: 'All Schedules', icon: ClipboardList },
-  { id: 'display', label: 'Floor Display', icon: Monitor },
-  { id: 'halls', label: 'Halls & Seats', icon: Building2 },
-  { id: 'lecturer-finder', label: 'Lecturer Slots', icon: UserCheck },
-  { id: 'auto-scheduler', label: 'Auto-Schedule', icon: Wand2 },
-  { id: 'import-timetable', label: 'Smart Import', icon: FileUp },
-  { id: 'reschedules', label: 'Reschedule History', icon: History },
-  { id: 'reports', label: 'Reports & Audit', icon: FileBarChart2 },
-  { id: 'utilization', label: 'Utilization', icon: PieChart },
-  { id: 'backup', label: 'Backup & Restore', icon: DatabaseBackup },
-  { id: 'staff', label: 'Staff Directory', icon: Users },
-];
+const SIDEBAR_GROUPS_KEY = 'bcas_sidebar_collapsed_v1';
 
-const VIEW_LABELS: Record<AppView, string> = {
-  dashboard: 'Dashboard / Campus Overview',
-  tracker: 'Live Tracker / Ongoing, Completed & Hall Changes',
-  timetable: 'Timetable / Slot Explorer & Schedules',
-  schedules: 'Schedules / All Scheduled Classes',
-  display: 'Ground Floor Display / Live Hall Matrix',
-  halls: 'Facilities / Lecture Halls & Seat Availability',
-  'lecturer-finder': 'Availability / Panda Lecturer Slot Finder',
-  'auto-scheduler': 'Scheduling / Automatic Conflict-Free Planner',
-  'import-timetable': 'ChronoBCAS / Smart Timetable PDF & Excel Import',
-  reschedules: 'Admin / Reschedule History & Conducted Tracker',
-  reports: 'ChronoBCAS / Reports, PDF & Excel Exports',
-  utilization: 'Analytics / Internal Lecturer Utilization & Norm Hours',
-  backup: 'Admin / Database Backup & Restore',
-  staff: 'Directory / Academic Staff Hierarchy',
-};
+function loadCollapsedGroups(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_GROUPS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
 
 export function Layout({
   activeView,
@@ -92,18 +59,42 @@ export function Layout({
   children,
 }: LayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() =>
+    loadCollapsedGroups()
+  );
 
-  const visibleNavItems = canEdit
-    ? NAV_ITEMS
-    : NAV_ITEMS.filter(
-        (item) =>
-          item.id !== 'auto-scheduler' &&
-          item.id !== 'import-timetable' &&
-          item.id !== 'reports' &&
-          item.id !== 'utilization' &&
-          item.id !== 'reschedules' &&
-          item.id !== 'backup'
-      );
+  // Auto-expand the group containing the active view so users always see where they are
+  useEffect(() => {
+    const activeGroup = findGroupForView(activeView);
+    if (!activeGroup) return;
+    setCollapsedGroups((prev) => {
+      if (!prev[activeGroup]) return prev;
+      const next = { ...prev, [activeGroup]: false };
+      try {
+        window.localStorage.setItem(SIDEBAR_GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, [activeView]);
+
+  const toggleGroup = (groupId: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupId]: !prev[groupId] };
+      try {
+        window.localStorage.setItem(SIDEBAR_GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const visibleGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: canEdit ? group.items : group.items.filter((item) => !item.adminOnly),
+  })).filter((group) => group.items.length > 0);
 
   const handleNav = (id: AppView) => {
     onNavigate(id);
@@ -127,7 +118,7 @@ export function Layout({
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-16 px-5 flex items-center justify-between border-b border-white/10">
+        <div className="h-16 px-5 flex items-center justify-between border-b border-white/10 shrink-0">
           <button
             type="button"
             onClick={() => handleNav('dashboard')}
@@ -157,28 +148,68 @@ export function Layout({
           </button>
         </div>
 
-        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-1">
-          {visibleNavItems.map(({ id, label, icon: Icon }) => {
-            const active = activeView === id;
+        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+          {visibleGroups.map((group) => {
+            const isCollapsed = Boolean(collapsedGroups[group.id]);
+            const hasActiveItem = group.items.some((i) => i.id === activeView);
             return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => handleNav(id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-white/14 text-white'
-                    : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{label}</span>
-              </button>
+              <div key={group.id} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(group.id)}
+                  aria-expanded={!isCollapsed}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-[0.11em] text-slate-400 hover:text-slate-200 transition-colors"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: hasActiveItem ? group.accentHex : 'rgba(148,163,184,0.45)' }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{group.label}</span>
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                      isCollapsed ? '-rotate-90' : 'rotate-0'
+                    }`}
+                  />
+                </button>
+
+                {!isCollapsed && (
+                  <div className="space-y-0.5 pt-0.5">
+                    {group.items.map(({ id, label, icon: Icon, badge }) => {
+                      const active = activeView === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => handleNav(id)}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-white/14 text-white shadow-xs'
+                              : 'text-slate-300 hover:bg-white/8 hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sky-300' : 'text-slate-400'}`} />
+                            <span className="truncate">{label}</span>
+                          </span>
+                          {badge && (
+                            <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-400/20 text-emerald-200 shrink-0">
+                              {badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-white/10 space-y-2.5">
+        <div className="p-4 border-t border-white/10 space-y-2.5 shrink-0">
           <PWAInstallButton variant="sidebar" />
           <div className="flex items-center gap-3 min-w-0 pt-1">
             <div className="w-8 h-8 rounded-full bg-white/15 text-white flex items-center justify-center text-xs font-bold shrink-0">

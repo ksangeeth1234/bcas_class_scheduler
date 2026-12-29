@@ -1,5 +1,13 @@
-import { useMemo, useState } from 'react';
-import { Search, CalendarPlus, Building2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Building2,
+  CalendarPlus,
+  Check,
+  ChevronDown,
+  FileSpreadsheet,
+  Loader2,
+  Search,
+} from 'lucide-react';
 import {
   ALL_DEPARTMENTS,
   getDepartmentTone,
@@ -7,6 +15,7 @@ import {
 } from '../data/bcasDirectory';
 import { Lecturer, ScheduleDoc } from '../types';
 import { calculateLecturerMonthlyWorkload, todayISO } from '../lib/schedulerEngine';
+import { exportStaffDirectoryExcel } from '../lib/staffDirectoryExcel';
 
 interface StaffDirectoryViewProps {
   lecturers: Lecturer[];
@@ -32,6 +41,29 @@ export function StaffDirectoryView({ lecturers, schedules, canEdit, onScheduleFo
   const [deptFilter, setDeptFilter] = useState('All');
   const [typeFilter, setTypeFilter] = useState<'All' | 'Internal' | 'Visiting'>('All');
   const [monthRef, setMonthRef] = useState(todayISO().slice(0, 7));
+  const [exporting, setExporting] = useState(false);
+  const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [menuOpen]);
 
   const grouped = useMemo(() => getGroupedLecturers(lecturers), [lecturers]);
   const dateForWorkload = `${monthRef}-01`;
@@ -54,17 +86,130 @@ export function StaffDirectoryView({ lecturers, schedules, canEdit, onScheduleFo
       .filter((g) => g.lecturers.length > 0);
   }, [grouped, deptFilter, typeFilter, search]);
 
-  const totalVisible = filteredGroups.reduce((s, g) => s + g.lecturers.length, 0);
+  const filteredLecturers = useMemo(
+    () => filteredGroups.flatMap((g) => g.lecturers),
+    [filteredGroups]
+  );
+  const totalVisible = filteredLecturers.length;
+  const hasFilters = Boolean(search.trim()) || deptFilter !== 'All' || typeFilter !== 'All';
+
+  const filterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (deptFilter !== 'All') parts.push(deptFilter);
+    if (typeFilter !== 'All') parts.push(`${typeFilter} Faculty`);
+    if (search.trim()) parts.push(`Search "${search.trim()}"`);
+    return parts.join(' · ');
+  }, [deptFilter, typeFilter, search]);
+
+  const handleExport = async (mode: 'filtered' | 'all') => {
+    setMenuOpen(false);
+    setExportError(null);
+    setExportSuccess(null);
+    const list = mode === 'all' ? lecturers : filteredLecturers;
+    if (list.length === 0) {
+      setExportError('No staff members to export with the current filter.');
+      return;
+    }
+    setExporting(true);
+    try {
+      const filename = await exportStaffDirectoryExcel({
+        lecturers: list,
+        allLecturers: lecturers,
+        schedules,
+        monthRef,
+        filterLabel: mode === 'filtered' && hasFilters ? filterSummary : undefined,
+      });
+      setExportSuccess(filename);
+      window.setTimeout(() => setExportSuccess(null), 3500);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Failed to generate Excel file.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl lg:text-3xl font-bold tracking-tight text-slate-900">
-          Academic Staff Directory
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          All {lecturers.length} BCAS lecturers grouped by department and ranked from HOD to Visiting Faculty with live monthly norm tracking.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl lg:text-3xl font-bold tracking-tight text-slate-900">
+            Academic Staff Directory
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            All {lecturers.length} BCAS lecturers grouped by department and ranked from HOD to Visiting Faculty with live monthly norm tracking.
+          </p>
+        </div>
+
+        {/* Excel Export Control */}
+        <div className="relative shrink-0" ref={menuRef}>
+          <div className="inline-flex rounded-lg shadow-xs overflow-hidden border border-emerald-800/20">
+            <button
+              type="button"
+              disabled={exporting || (hasFilters ? totalVisible === 0 : lecturers.length === 0)}
+              onClick={() => handleExport(hasFilters ? 'filtered' : 'all')}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              {exporting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : exportSuccess ? (
+                <Check className="w-4 h-4" />
+              ) : (
+                <FileSpreadsheet className="w-4 h-4" />
+              )}
+              <span>
+                {exporting
+                  ? 'Building Excel...'
+                  : exportSuccess
+                    ? 'Excel Downloaded'
+                    : hasFilters
+                      ? `Export Excel (${totalVisible})`
+                      : 'Export Excel'}
+              </span>
+            </button>
+            {hasFilters && (
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-label="Choose Excel export scope"
+                aria-expanded={menuOpen}
+                className="inline-flex items-center px-2 bg-emerald-800 hover:bg-emerald-900 text-white border-l border-emerald-600/60 transition-colors disabled:opacity-50"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {menuOpen && (
+            <div className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-30 text-xs">
+              <button
+                type="button"
+                disabled={totalVisible === 0}
+                onClick={() => handleExport('filtered')}
+                className="w-full text-left px-3.5 py-2 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <div className="font-semibold text-slate-900">
+                  Export Current View ({totalVisible})
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">{filterSummary}</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport('all')}
+                className="w-full text-left px-3.5 py-2 hover:bg-slate-50 border-t border-slate-100"
+              >
+                <div className="font-semibold text-slate-900">
+                  Export All Staff ({lecturers.length})
+                </div>
+                <div className="text-[11px] text-slate-500">Full campus directory &amp; rosters</div>
+              </button>
+            </div>
+          )}
+
+          {exportError && (
+            <p className="mt-1.5 text-[11px] text-rose-700 font-medium sm:text-right">{exportError}</p>
+          )}
+        </div>
       </div>
 
       {/* Filters */}

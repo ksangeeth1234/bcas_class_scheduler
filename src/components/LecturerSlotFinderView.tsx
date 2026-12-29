@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
+  CalendarOff,
   CheckCircle2,
   Clock,
   MapPin,
@@ -18,6 +20,17 @@ import {
   getGroupedLecturers,
   getSlotsForDate,
 } from '../data/bcasDirectory';
+import {
+  evaluateSlotAgainstShift,
+  formatRosterShiftSummary,
+  getLecturerRoster,
+  getOffDaysList,
+  getRosterDayShift,
+  getWorkingDaysList,
+  ShiftWindow,
+  shortDayName,
+  SlotShiftStatus,
+} from '../data/lecturerRosters';
 import {
   addDays,
   formatDateDisplay,
@@ -43,6 +56,21 @@ interface SlotCheckResult {
   slot: TimeSlot;
   conflicts: ScheduleDoc[];
   isFree: boolean;
+  shiftStatus: SlotShiftStatus;
+  shiftNote?: string;
+}
+
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+function getEffectiveSlotHours(slot: TimeSlot, shift: ShiftWindow | null, hasRoster: boolean): number {
+  if (!hasRoster) return slot.durationHrs;
+  if (!shift) return 0;
+  const start = Math.max(toMinutes(slot.startTime), toMinutes(shift.start));
+  const end = Math.min(toMinutes(slot.endTime), toMinutes(shift.end));
+  return end > start ? (end - start) / 60 : 0;
 }
 
 interface SearchSnapshot {
@@ -71,10 +99,14 @@ export function LecturerSlotFinderView({
     for (const g of groupedLecturers) {
       const tone = getDepartmentTone(g.department);
       for (const l of g.lecturers) {
+        const roster = getLecturerRoster(l);
+        const offHint = roster
+          ? ` · Off: ${getOffDaysList(roster).map(shortDayName).join(', ')}`
+          : '';
         opts.push({
           value: l.id,
           label: l.name,
-          sublabel: `${l.designation} · ${l.facultyType}`,
+          sublabel: `${l.designation} · ${l.facultyType}${offHint}`,
           meta: l.id,
           group: `Department of ${g.department}`,
           accentHex: tone.hex,
@@ -117,6 +149,12 @@ export function LecturerSlotFinderView({
     const daySlots = getSlotsForDate(date);
     const dayType = getDayScheduleType(date);
     const dayName = getDayName(date);
+    const roster = getLecturerRoster(lecturer);
+    const dayShift = getRosterDayShift(roster, dayName);
+    const isOffDay = Boolean(roster && !dayShift);
+    const workingDays = roster ? getWorkingDaysList(roster) : [];
+    const offDays = roster ? getOffDaysList(roster) : [];
+    const shiftSummary = roster ? formatRosterShiftSummary(roster) : null;
 
     const activeOnDate = schedules
       .filter(
@@ -131,10 +169,13 @@ export function LecturerSlotFinderView({
       const conflicts = activeOnDate.filter((s) =>
         timesOverlap(s.startTime, s.endTime, slot.startTime, slot.endTime)
       );
+      const shiftEval = evaluateSlotAgainstShift(slot.startTime, slot.endTime, roster, dayName);
       return {
         slot,
         conflicts,
         isFree: conflicts.length === 0,
+        shiftStatus: shiftEval.status,
+        shiftNote: shiftEval.note,
       };
     });
 
@@ -143,16 +184,27 @@ export function LecturerSlotFinderView({
       (s) => !daySlots.some((slot) => timesOverlap(s.startTime, s.endTime, slot.startTime, slot.endTime))
     );
 
-    const freeSlots = slotResults.filter((r) => r.isFree);
+    // Workable open slots strictly exclude OFF days and outside-shift slots
+    const freeSlots = slotResults.filter(
+      (r) => r.isFree && r.shiftStatus !== 'off-day' && r.shiftStatus !== 'outside-shift'
+    );
     const busySlots = slotResults.filter((r) => !r.isFree);
     const totalFreeHours =
-      Math.round(freeSlots.reduce((sum, r) => sum + r.slot.durationHrs, 0) * 100) / 100;
+      Math.round(
+        freeSlots.reduce(
+          (sum, r) => sum + getEffectiveSlotHours(r.slot, dayShift, Boolean(roster)),
+          0
+        ) * 100
+      ) / 100;
     const totalBookedHours =
       Math.round(activeOnDate.reduce((sum, s) => sum + (Number(s.totalHours) || 0), 0) * 100) / 100;
 
     // 7-day preview starting from selected date
     const next7Days = Array.from({ length: 7 }, (_, i) => {
       const d = addDays(date, i);
+      const dName = getDayName(d);
+      const dShift = getRosterDayShift(roster, dName);
+      const dIsOff = Boolean(roster && !dShift);
       const slots = getSlotsForDate(d);
       const dayActive = schedules.filter(
         (s) =>
@@ -160,23 +212,38 @@ export function LecturerSlotFinderView({
           isActiveSchedule(s) &&
           (s.lecturerId === lecturer.id || s.coLecturerId === lecturer.id)
       );
-      const freeCount = slots.filter(
+      const bookedCount = slots.filter((sl) =>
+        dayActive.some((s) => timesOverlap(s.startTime, s.endTime, sl.startTime, sl.endTime))
+      ).length;
+      const workableSlots = dIsOff
+        ? []
+        : slots.filter(
+            (sl) => evaluateSlotAgainstShift(sl.startTime, sl.endTime, roster, dName).status !== 'outside-shift'
+          );
+      const freeCount = workableSlots.filter(
         (sl) => !dayActive.some((s) => timesOverlap(s.startTime, s.endTime, sl.startTime, sl.endTime))
       ).length;
       return {
         date: d,
-        shortDay: getDayName(d).slice(0, 3),
+        shortDay: dName.slice(0, 3),
         dayNum: d.slice(8, 10),
+        isOffDay: dIsOff,
+        shiftLabel: dShift ? `${dShift.start}–${dShift.end}` : undefined,
         freeCount,
-        totalCount: slots.length,
+        totalCount: workableSlots.length,
+        bookedCount,
       };
     });
 
-    // Next date with at least one free slot (within 30 days)
+    // Next working date with at least one workable free slot (within 30 days)
     let nextAvailableDate: string | null = null;
-    if (freeSlots.length === 0) {
+    if (isOffDay || freeSlots.length === 0) {
       for (let i = 1; i <= 30; i++) {
         const cand = addDays(date, i);
+        const candDayName = getDayName(cand);
+        const candShift = getRosterDayShift(roster, candDayName);
+        if (roster && !candShift) continue;
+
         const slots = getSlotsForDate(cand);
         const candActive = schedules.filter(
           (s) =>
@@ -184,9 +251,11 @@ export function LecturerSlotFinderView({
             isActiveSchedule(s) &&
             (s.lecturerId === lecturer.id || s.coLecturerId === lecturer.id)
         );
-        const hasFree = slots.some(
-          (sl) => !candActive.some((s) => timesOverlap(s.startTime, s.endTime, sl.startTime, sl.endTime))
-        );
+        const hasFree = slots.some((sl) => {
+          const ev = evaluateSlotAgainstShift(sl.startTime, sl.endTime, roster, candDayName);
+          if (ev.status === 'off-day' || ev.status === 'outside-shift') return false;
+          return !candActive.some((s) => timesOverlap(s.startTime, s.endTime, sl.startTime, sl.endTime));
+        });
         if (hasFree) {
           nextAvailableDate = cand;
           break;
@@ -199,6 +268,12 @@ export function LecturerSlotFinderView({
       date,
       dayName,
       dayType,
+      roster,
+      dayShift,
+      isOffDay,
+      workingDays,
+      offDays,
+      shiftSummary,
       slotResults,
       freeSlots,
       busySlots,
@@ -340,22 +415,29 @@ export function LecturerSlotFinderView({
           {/* Lecturer Summary Banner with Panda Sticker */}
           {(() => {
             const tone = getDepartmentTone(analysis.lecturer.department);
+            const showFullName =
+              analysis.roster &&
+              analysis.roster.fullName.toLowerCase() !== analysis.lecturer.name.toLowerCase();
             return (
-              <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-5 overflow-hidden relative">
+              <div
+                className={`bg-white border rounded-2xl p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-5 overflow-hidden relative ${
+                  analysis.isOffDay ? 'border-rose-200' : 'border-slate-200'
+                }`}
+              >
                 <div
                   className="absolute inset-y-0 left-0 w-1.5"
-                  style={{ backgroundColor: tone.hex }}
+                  style={{ backgroundColor: analysis.isOffDay ? '#e11d48' : tone.hex }}
                   aria-hidden="true"
                 />
-                <div className="flex items-center gap-4 pl-2">
-                  <div className="w-16 h-16 rounded-2xl bg-slate-50 border border-slate-200 shrink-0 flex items-center justify-center overflow-hidden">
+                <div className="flex items-start sm:items-center gap-4 pl-2 min-w-0">
+                  <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-slate-50 border border-slate-200 shrink-0 flex items-center justify-center overflow-hidden">
                     <img
                       src={pandaScoutImg}
                       alt="Panda Scout"
-                      className="w-14 h-14 object-contain"
+                      className="w-12 h-12 sm:w-14 sm:h-14 object-contain"
                     />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-lg font-bold text-slate-900 truncate">
                         {analysis.lecturer.name}
@@ -373,41 +455,92 @@ export function LecturerSlotFinderView({
                       >
                         {analysis.lecturer.department}
                       </span>
+                      {analysis.isOffDay ? (
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300">
+                          <CalendarOff className="w-3 h-3" />
+                          OFF DAY
+                        </span>
+                      ) : (
+                        analysis.dayShift && (
+                          <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 tabular-nums">
+                            <Clock className="w-3 h-3" />
+                            Shift: {formatTime12h(analysis.dayShift.start)} – {formatTime12h(analysis.dayShift.end)}
+                          </span>
+                        )
+                      )}
                     </div>
-                    <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span>{analysis.lecturer.designation} · {analysis.lecturer.facultyType}</span>
+                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span>
+                        {showFullName ? `${analysis.roster!.fullName} · ` : ''}
+                        {analysis.lecturer.designation} · {analysis.lecturer.facultyType}
+                      </span>
                       <span className="inline-flex items-center gap-1 font-medium text-slate-700">
                         <CalendarDays className="w-3.5 h-3.5 text-[#1e3a5f]" />
                         {formatDateDisplay(analysis.date)} ({analysis.dayType} schedule)
                       </span>
                     </div>
-                    <div className="text-xs font-medium text-emerald-700 mt-1">
-                      {analysis.freeSlots.length > 0
-                        ? `Panda found ${analysis.freeSlots.length} open slot${analysis.freeSlots.length === 1 ? '' : 's'} (${formatDurationCompact(analysis.totalFreeHours)} free) on ${analysis.dayName}!`
-                        : `Panda checked everything — ${analysis.lecturer.name} is fully booked on ${analysis.dayName}.`}
+                    {analysis.roster && (
+                      <div className="text-[11px] flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5">
+                        <span className="text-slate-600">
+                          <strong className="text-slate-800">Working:</strong> {analysis.shiftSummary}
+                        </span>
+                        {analysis.offDays.length > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
+                            OFF: {analysis.offDays.map(shortDayName).join(', ')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div
+                      className={`text-xs font-medium pt-0.5 ${
+                        analysis.isOffDay
+                          ? 'text-rose-700'
+                          : analysis.freeSlots.length > 0
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
+                      }`}
+                    >
+                      {analysis.isOffDay
+                        ? analysis.busySlots.length > 0
+                          ? `OFF DAY — ${analysis.lecturer.name} is not working on ${analysis.dayName} (note: ${analysis.busySlots.length} class${analysis.busySlots.length === 1 ? '' : 'es'} currently booked).`
+                          : `OFF DAY — ${analysis.lecturer.name} is not working on ${analysis.dayName}.`
+                        : analysis.freeSlots.length > 0
+                          ? `Panda found ${analysis.freeSlots.length} working open slot${analysis.freeSlots.length === 1 ? '' : 's'} (${formatDurationCompact(analysis.totalFreeHours)} free) on ${analysis.dayName}!`
+                          : `Panda checked everything — ${analysis.lecturer.name} has no open working slots on ${analysis.dayName}.`}
                     </div>
                   </div>
                 </div>
 
                 {/* Summary Stat Tiles */}
                 <div className="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0">
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-center min-w-[92px]">
-                    <div className="text-xl font-bold text-emerald-700 tabular-nums">
-                      {analysis.freeSlots.length}
+                  {analysis.isOffDay ? (
+                    <div className="bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 text-center min-w-[92px]">
+                      <div className="text-xl font-bold text-rose-700">OFF</div>
+                      <div className="text-[10.5px] font-semibold text-rose-800">Not Working</div>
                     </div>
-                    <div className="text-[10.5px] font-semibold text-emerald-800">Free Slots</div>
-                  </div>
+                  ) : (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-center min-w-[92px]">
+                      <div className="text-xl font-bold text-emerald-700 tabular-nums">
+                        {analysis.freeSlots.length}
+                      </div>
+                      <div className="text-[10.5px] font-semibold text-emerald-800">Free Slots</div>
+                    </div>
+                  )}
                   <div className="bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 text-center min-w-[92px]">
                     <div className="text-xl font-bold text-rose-700 tabular-nums">
                       {analysis.busySlots.length}
                     </div>
-                    <div className="text-[10.5px] font-semibold text-rose-800">Busy Slots</div>
+                    <div className="text-[10.5px] font-semibold text-rose-800">
+                      {analysis.isOffDay ? 'Booked (Off)' : 'Busy Slots'}
+                    </div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-center min-w-[92px]">
                     <div className="text-xl font-bold text-[#112238] tabular-nums">
-                      {formatDurationCompact(analysis.totalFreeHours)}
+                      {analysis.isOffDay ? '—' : formatDurationCompact(analysis.totalFreeHours)}
                     </div>
-                    <div className="text-[10.5px] font-semibold text-slate-600">Free Time</div>
+                    <div className="text-[10.5px] font-semibold text-slate-600">
+                      {analysis.isOffDay ? 'Off Day' : 'Free Time'}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -434,37 +567,84 @@ export function LecturerSlotFinderView({
                     onClick={() => runPandaSearch(analysis.lecturer.id, d.date)}
                     className={`rounded-xl p-2.5 border text-left transition-colors ${
                       isSelected
-                        ? 'bg-[#112238] border-[#112238] text-white'
-                        : d.freeCount > 0
-                          ? 'bg-emerald-50/40 border-emerald-200 hover:bg-emerald-50 text-slate-900'
-                          : 'bg-rose-50/50 border-rose-200 hover:bg-rose-50 text-slate-900'
+                        ? d.isOffDay
+                          ? 'bg-rose-900 border-rose-900 text-white'
+                          : 'bg-[#112238] border-[#112238] text-white'
+                        : d.isOffDay
+                          ? 'bg-slate-100/90 border-dashed border-rose-200 hover:bg-rose-50/70 text-slate-700'
+                          : d.freeCount > 0
+                            ? 'bg-emerald-50/40 border-emerald-200 hover:bg-emerald-50 text-slate-900'
+                            : 'bg-rose-50/50 border-rose-200 hover:bg-rose-50 text-slate-900'
                     }`}
                   >
                     <div className="flex items-center justify-between text-[11px] font-semibold">
-                      <span className={isSelected ? 'text-slate-300' : 'text-slate-500'}>
+                      <span
+                        className={
+                          isSelected
+                            ? d.isOffDay
+                              ? 'text-rose-200'
+                              : 'text-slate-300'
+                            : 'text-slate-500'
+                        }
+                      >
                         {d.shortDay}
                       </span>
                       <span className="font-mono tabular-nums">{d.dayNum}</span>
                     </div>
-                    <div className="mt-1.5 text-xs font-bold tabular-nums">
-                      {d.freeCount}/{d.totalCount} free
-                    </div>
-                    <div
-                      className={`mt-1.5 h-1.5 rounded-full overflow-hidden ${
-                        isSelected ? 'bg-white/20' : 'bg-slate-200'
-                      }`}
-                    >
-                      <div
-                        className={`h-full rounded-full ${
-                          d.freeCount === 0
-                            ? 'bg-rose-500'
-                            : isSelected
-                              ? 'bg-emerald-400'
-                              : 'bg-emerald-600'
-                        }`}
-                        style={{ width: `${fillPct}%` }}
-                      />
-                    </div>
+                    {d.isOffDay ? (
+                      <>
+                        <div
+                          className={`mt-1.5 text-xs font-bold flex items-center gap-1 ${
+                            isSelected ? 'text-rose-100' : 'text-rose-700'
+                          }`}
+                        >
+                          <CalendarOff className="w-3 h-3 shrink-0" />
+                          <span>OFF</span>
+                        </div>
+                        <div
+                          className={`mt-1 text-[10px] font-medium truncate ${
+                            isSelected
+                              ? 'text-rose-200'
+                              : d.bookedCount > 0
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {d.bookedCount > 0 ? `${d.bookedCount} booked!` : 'Not working'}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="mt-1.5 text-xs font-bold tabular-nums">
+                          {d.freeCount}/{d.totalCount} free
+                        </div>
+                        {d.shiftLabel && (
+                          <div
+                            className={`text-[9.5px] font-mono tabular-nums mt-0.5 ${
+                              isSelected ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {d.shiftLabel}
+                          </div>
+                        )}
+                        <div
+                          className={`mt-1.5 h-1.5 rounded-full overflow-hidden ${
+                            isSelected ? 'bg-white/20' : 'bg-slate-200'
+                          }`}
+                        >
+                          <div
+                            className={`h-full rounded-full ${
+                              d.freeCount === 0
+                                ? 'bg-rose-500'
+                                : isSelected
+                                  ? 'bg-emerald-400'
+                                  : 'bg-emerald-600'
+                            }`}
+                            style={{ width: `${fillPct}%` }}
+                          />
+                        </div>
+                      </>
+                    )}
                   </button>
                 );
               })}
@@ -514,7 +694,7 @@ export function LecturerSlotFinderView({
             </div>
 
             {displayedSlots.length === 0 ? (
-              <div className="py-10 text-center space-y-2">
+              <div className="py-10 text-center space-y-2.5">
                 <img
                   src={pandaScoutImg}
                   alt="Panda Scout"
@@ -522,99 +702,173 @@ export function LecturerSlotFinderView({
                 />
                 <div className="text-sm font-bold text-slate-800">
                   {filterMode === 'free'
-                    ? 'No free slots on this date'
-                    : 'No booked slots on this date — wide open!'}
+                    ? analysis.isOffDay
+                      ? `${analysis.dayName} is an OFF day — not working`
+                      : 'No free working slots on this date'
+                    : analysis.isOffDay
+                      ? 'No classes scheduled on this OFF day'
+                      : 'No booked slots on this date — wide open!'}
                 </div>
+                {filterMode === 'free' && analysis.nextAvailableDate && (
+                  <button
+                    type="button"
+                    onClick={() => runPandaSearch(analysis.lecturer.id, analysis.nextAvailableDate!)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Jump to {formatDateDisplay(analysis.nextAvailableDate)}</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-                {displayedSlots.map(({ slot, conflicts, isFree }) => (
-                  <div
-                    key={slot.id}
-                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
-                      isFree
-                        ? 'bg-emerald-50/45 border-emerald-200 hover:border-emerald-300'
-                        : 'bg-slate-50/80 border-slate-200'
-                    }`}
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="text-sm font-bold font-mono text-slate-900 tabular-nums">
-                            {formatTime12h(slot.startTime)} – {formatTime12h(slot.endTime)}
+                {displayedSlots.map(({ slot, conflicts, isFree, shiftStatus, shiftNote }) => {
+                  const isOffSlot = shiftStatus === 'off-day';
+                  const isOutsideShift = shiftStatus === 'outside-shift';
+                  const isPartialShift = shiftStatus === 'partial';
+                  const isWorkableFree = isFree && !isOffSlot && !isOutsideShift;
+
+                  return (
+                    <div
+                      key={slot.id}
+                      className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                        !isFree
+                          ? isOffSlot
+                            ? 'bg-amber-50/70 border-amber-300'
+                            : 'bg-slate-50/80 border-slate-200'
+                          : isOffSlot
+                            ? 'bg-slate-50/70 border-dashed border-rose-200'
+                            : isOutsideShift
+                              ? 'bg-slate-50/70 border-dashed border-slate-300'
+                              : 'bg-emerald-50/45 border-emerald-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-bold font-mono text-slate-900 tabular-nums">
+                              {formatTime12h(slot.startTime)} – {formatTime12h(slot.endTime)}
+                            </div>
+                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                {formatDurationCompact(slot.durationHrs)}
+                              </span>
+                              <span>· {slot.period}</span>
+                              {isPartialShift && shiftNote && (
+                                <span className="inline-flex items-center gap-0.5 text-amber-700 font-semibold">
+                                  · {shiftNote}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="w-3 h-3" />
-                              {formatDurationCompact(slot.durationHrs)}
+                          {!isFree ? (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold border shrink-0 ${
+                                isOffSlot
+                                  ? 'bg-amber-100 border-amber-300 text-amber-900'
+                                  : 'bg-rose-50 border-rose-200 text-rose-800'
+                              }`}
+                            >
+                              {isOffSlot ? (
+                                <>
+                                  <AlertTriangle className="w-3 h-3" />
+                                  Booked · Off
+                                </>
+                              ) : (
+                                <>
+                                  <XCircle className="w-3 h-3" />
+                                  Booked
+                                </>
+                              )}
                             </span>
-                            <span>· {slot.period}</span>
-                          </div>
-                        </div>
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold border shrink-0 ${
-                            isFree
-                              ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
-                              : 'bg-rose-50 border-rose-200 text-rose-800'
-                          }`}
-                        >
-                          {isFree ? (
-                            <>
+                          ) : isOffSlot ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold border shrink-0 bg-rose-50 border-rose-200 text-rose-700">
+                              <CalendarOff className="w-3 h-3" />
+                              OFF DAY
+                            </span>
+                          ) : isOutsideShift ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold border shrink-0 bg-slate-100 border-slate-300 text-slate-600">
+                              Outside Shift
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold border shrink-0 bg-emerald-100 border-emerald-300 text-emerald-900">
                               <CheckCircle2 className="w-3 h-3" />
                               Available
-                            </>
-                          ) : (
-                            <>
-                              <XCircle className="w-3 h-3" />
-                              Booked
-                            </>
+                            </span>
                           )}
-                        </span>
+                        </div>
+
+                        {isFree && isOffSlot && (
+                          <div className="text-[11px] text-rose-700/90 font-medium">
+                            Not working on {analysis.dayName}
+                          </div>
+                        )}
+
+                        {isFree && isOutsideShift && shiftNote && (
+                          <div className="text-[11px] text-slate-500 font-medium">{shiftNote}</div>
+                        )}
+
+                        {!isFree && (
+                          <div className="space-y-1.5 pt-2 border-t border-slate-200/80">
+                            {isOutsideShift && shiftNote && (
+                              <div className="text-[10.5px] font-semibold text-amber-700">
+                                {shiftNote}
+                              </div>
+                            )}
+                            {conflicts.map((c) => (
+                              <div
+                                key={c.id}
+                                className="bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-[11px] space-y-0.5"
+                              >
+                                <div className="font-bold text-slate-900 truncate">
+                                  {c.subjectLabel || 'Scheduled Class'}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
+                                  {c.batchName && <span className="font-medium">{c.batchName}</span>}
+                                  <span className="inline-flex items-center gap-0.5">
+                                    {c.classType === 'Online' ? (
+                                      <Wifi className="w-3 h-3 text-sky-600" />
+                                    ) : (
+                                      <MapPin className="w-3 h-3 text-slate-400" />
+                                    )}
+                                    {c.classroomName || (c.classType === 'Online' ? 'Online' : 'Hall TBA')}
+                                  </span>
+                                </div>
+                                <div className="font-mono text-[10px] text-slate-500">
+                                  {formatTime12h(c.startTime)} – {formatTime12h(c.endTime)}
+                                  {c.classType === 'Online' ? ' · Online' : ''}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
-                      {!isFree && (
-                        <div className="space-y-1.5 pt-2 border-t border-slate-200/80">
-                          {conflicts.map((c) => (
-                            <div
-                              key={c.id}
-                              className="bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-[11px] space-y-0.5"
-                            >
-                              <div className="font-bold text-slate-900 truncate">
-                                {c.subjectLabel || 'Scheduled Class'}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
-                                {c.batchName && <span className="font-medium">{c.batchName}</span>}
-                                <span className="inline-flex items-center gap-0.5">
-                                  {c.classType === 'Online' ? (
-                                    <Wifi className="w-3 h-3 text-sky-600" />
-                                  ) : (
-                                    <MapPin className="w-3 h-3 text-slate-400" />
-                                  )}
-                                  {c.classroomName || (c.classType === 'Online' ? 'Online' : 'Hall TBA')}
-                                </span>
-                              </div>
-                              <div className="font-mono text-[10px] text-slate-500">
-                                {formatTime12h(c.startTime)} – {formatTime12h(c.endTime)}
-                                {c.classType === 'Online' ? ' · Online' : ''}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                      {isFree && canEdit && (
+                        isWorkableFree ? (
+                          <button
+                            type="button"
+                            onClick={() => onBookSlot(analysis.lecturer.id, analysis.date, slot.id)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Book This Slot</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onBookSlot(analysis.lecturer.id, analysis.date, slot.id)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-600 text-[11.5px] font-semibold transition-colors"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{isOffSlot ? 'Book (Off Day)' : 'Book (Outside Shift)'}</span>
+                          </button>
+                        )
                       )}
                     </div>
-
-                    {isFree && canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => onBookSlot(analysis.lecturer.id, analysis.date, slot.id)}
-                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Book This Slot</span>
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
